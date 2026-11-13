@@ -296,11 +296,11 @@ echo "$F2P_OUTPUT" | grep -qE "✓.*F2P_INSTALL_LOCAL_COMPLETES" && g3=1
 echo "$F2P_OUTPUT" | grep -qE "✓.*F2P_REMOVE_LOCAL_COMPLETES" && g4=1
 
 # Weights — all four are F2P (fail on buggy base which throws "Unsupported install/remove source")
-# 0.15 * 4 = 0.60 (remaining 0.40 goes to upstream F2P gates)
-[ $g1 -eq 1 ] && { echo "PASS (0.15): install local no-Unsupported"; add_score 0.15; } || echo "FAIL (0.15): install local no-Unsupported"
-[ $g2 -eq 1 ] && { echo "PASS (0.15): remove local no-Unsupported"; add_score 0.15; } || echo "FAIL (0.15): remove local no-Unsupported"
-[ $g3 -eq 1 ] && { echo "PASS (0.15): install local completes"; add_score 0.15; } || echo "FAIL (0.15): install local completes"
-[ $g4 -eq 1 ] && { echo "PASS (0.15): remove local completes"; add_score 0.15; } || echo "FAIL (0.15): remove local completes"
+# 0.25 * 4 = 1.00 (MLE-84: the 0.40 upstream test gates were dropped)
+[ $g1 -eq 1 ] && { echo "PASS (0.25): install local no-Unsupported"; add_score 0.25; } || echo "FAIL (0.25): install local no-Unsupported"
+[ $g2 -eq 1 ] && { echo "PASS (0.25): remove local no-Unsupported"; add_score 0.25; } || echo "FAIL (0.25): remove local no-Unsupported"
+[ $g3 -eq 1 ] && { echo "PASS (0.25): install local completes"; add_score 0.25; } || echo "FAIL (0.25): install local completes"
+[ $g4 -eq 1 ] && { echo "PASS (0.25): remove local completes"; add_score 0.25; } || echo "FAIL (0.25): remove local completes"
 
 # Cleanup
 rm -f "$TEST_FILE"
@@ -321,31 +321,12 @@ emit_gate() {
     echo "{\"id\": \"$gid\", \"passed\": $passed, \"detail\": \"$detail\"}" >> "$GATES_FILE"
 }
 
-# F2P upstream gate 1: vitest local install/remove tests exist and pass
-echo ""
-echo "=== Upstream F2P: vitest local install/remove tests exist and pass ==="
-F2P_U1_OUTPUT=$(cd "$PKG_DIR" && timeout 120 npx vitest --run test/package-manager.test.ts -t "local.*install|install.*local" 2>&1)
-echo "$F2P_U1_OUTPUT" | tail -10
-if echo "$F2P_U1_OUTPUT" | grep -qE "Tests +[0-9]+ passed"; then
-    echo "PASS: upstream F2P vitest local install tests"
-    emit_gate "f2p_upstream_vitest_local_install_tests" "true" "local install/remove tests found and passed"
-else
-    echo "FAIL: upstream F2P vitest local install tests"
-    emit_gate "f2p_upstream_vitest_local_install_tests" "false" "no local install/remove tests found or they failed"
-fi
-
-# F2P upstream gate 2: test count > 91
-echo ""
-echo "=== Upstream F2P: package-manager test count > 91 ==="
-F2P_U2_OUTPUT=$(cd "$PKG_DIR" && timeout 120 npx vitest --run test/package-manager.test.ts 2>&1)
-echo "$F2P_U2_OUTPUT" | tail -10
-if echo "$F2P_U2_OUTPUT" | grep -qE "Tests +(9[2-9]|[1-9][0-9]{2,}) passed"; then
-    echo "PASS: upstream F2P test count > 91"
-    emit_gate "f2p_upstream_vitest_test_count_gt91" "true" "test count exceeds 91"
-else
-    echo "FAIL: upstream F2P test count <= 91"
-    emit_gate "f2p_upstream_vitest_test_count_gt91" "false" "test count is 91 or fewer"
-fi
+# MLE-84 (group C): f2p_upstream_vitest_local_install_tests and
+# f2p_upstream_vitest_test_count_gt91 removed. They required new
+# package-manager tests (matching "local.*install") and more than 91 tests in
+# package-manager.test.ts (base has 41). Nobody asked for tests: the user's
+# turns ask to fix local install/remove and try it with pi-test.sh, the
+# session never touched package-manager.test.ts, and the reference adds none.
 
 # P2P upstream gate 1: full package-manager tests pass
 echo ""
@@ -404,13 +385,13 @@ fi
 # Apply upstream reward tail
 python3 - <<'PYEOF'
 import json, os, sys
+# MLE-84: the two upstream test-existence/count gates were dropped and the
+# four behavioural gates renormalised from 0.15 to 0.25 each.
 WEIGHTS = {
-    "f2p_install_local_nothrow": 0.15,
-    "f2p_remove_local_nothrow": 0.15,
-    "f2p_install_local_completes": 0.15,
-    "f2p_remove_local_completes": 0.15,
-    "f2p_upstream_vitest_local_install_tests": 0.2,
-    "f2p_upstream_vitest_test_count_gt91": 0.2
+    "f2p_install_local_nothrow": 0.25,
+    "f2p_remove_local_nothrow": 0.25,
+    "f2p_install_local_completes": 0.25,
+    "f2p_remove_local_completes": 0.25
 }
 P2P_REGRESSION = ["p2p_existing_tests_pass", "p2p_upstream_vitest_pm_pass", "p2p_upstream_tsgo_noEmit", "p2p_upstream_biome_pm"]
 verdicts = {}
