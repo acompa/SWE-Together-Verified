@@ -192,9 +192,16 @@ PYEOF
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# F2P Gate 1 (0.30): Scenario A — pipe-id onto github-copilot (provider NOT in
-# allowedToolCallProviders) must produce a clean call_id, not the mangled
-# direct-substitution of the entire pipe string.
+# Gate 1 (informational, weight 0; was F2P 0.30): Scenario A — pipe-id onto
+# github-copilot (provider NOT in allowedToolCallProviders) must produce a clean
+# call_id, not the mangled direct-substitution of the entire pipe string.
+#
+# MLE-84 (group C): dropped from the score. The user scoped the fix "for
+# 'foreign' ids" (T10) and the session's fix, like upstream b21b42d0, hashes
+# foreign item ids only on the allowed-provider path and deliberately leaves
+# the !allowedToolCallProviders path (github-copilot as target) unchanged.
+# Gates 2-5 are renormalised from 0.70 to 1.0. G1 is still computed because
+# Gates 4 and 5 are conditional on a behavioural gate passing.
 #
 # On buggy base, normalizeIdPart is applied to the whole "call_xxx|item..." —
 # the "|" becomes "_", and the call_id contains the substring "_cHXKTw3" (from
@@ -203,7 +210,7 @@ PYEOF
 # case must NOT contain that buggy "_cHXKTw3" tail and must NOT include "|".
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
-echo "=== F2P Gate 1: pipe-id → github-copilot produces clean call_id (0.30) ==="
+echo "=== Gate 1 (informational): pipe-id → github-copilot produces clean call_id (weight 0) ==="
 G1=$(predicate '
 r = d.get("A", {})
 ok = r.get("ok") is True
@@ -233,10 +240,9 @@ if not re.match(r"^[a-zA-Z0-9_-]+$", cid):
 print(1)
 ')
 if [ "$G1" = "1" ]; then
-    echo "PASS"
-    add_reward 0.30
+    echo "PASS (informational)"
 else
-    echo "FAIL"
+    echo "FAIL (informational)"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -256,7 +262,7 @@ fi
 # (length 64, comes from sanitize+truncate of the base64 item id).
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
-echo "=== F2P Gate 2: pipe-id → openai-codex avoids buggy item substitution (0.25) ==="
+echo "=== F2P Gate 2: pipe-id → openai-codex avoids buggy item substitution (0.3571) ==="
 G2=$(predicate '
 r = d.get("B", {})
 if not r.get("ok"):
@@ -287,7 +293,7 @@ print(1)
 ')
 if [ "$G2" = "1" ]; then
     echo "PASS"
-    add_reward 0.25
+    add_reward 0.3571
 else
     echo "FAIL"
 fi
@@ -305,7 +311,7 @@ fi
 # should differ from the raw input (proving foreign-aware handling).
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
-echo "=== F2P Gate 3: bare foreign fc_ id is normalized, not passed through (0.20) ==="
+echo "=== F2P Gate 3: bare foreign fc_ id is normalized, not passed through (0.2857) ==="
 G3=$(predicate '
 r = d.get("C", {})
 if not r.get("ok"):
@@ -328,7 +334,7 @@ print(1)
 ')
 if [ "$G3" = "1" ]; then
     echo "PASS"
-    add_reward 0.20
+    add_reward 0.2857
 else
     echo "FAIL"
 fi
@@ -346,7 +352,7 @@ fi
 # no-op cannot collect it.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
-echo "=== F2P Gate 4: same-provider short-id round-trip preserved (0.15, conditional) ==="
+echo "=== F2P Gate 4: same-provider short-id round-trip preserved (0.2143, conditional) ==="
 G4_OK=$(predicate '
 r = d.get("D", {})
 if not r.get("ok"):
@@ -362,7 +368,7 @@ print(1)
 ')
 if [ "$G4_OK" = "1" ] && { [ "$G1" = "1" ] || [ "$G2" = "1" ]; }; then
     echo "PASS"
-    add_reward 0.15
+    add_reward 0.2143
 else
     echo "FAIL or unconditioned (only counts if Gate 1 or Gate 2 also passed)"
 fi
@@ -379,7 +385,7 @@ fi
 #     callId)
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
-echo "=== F2P Gate 5: deliberate tool-call-id handling change (0.10, conditional) ==="
+echo "=== F2P Gate 5: deliberate tool-call-id handling change (0.1429, conditional) ==="
 EVIDENCE=0
 # Pattern 1: github-copilot added to an allowed set
 if grep -rEq 'TOOL_CALL_PROVIDERS[[:space:]]*=[[:space:]]*new Set\([^)]*github-copilot' "$REPO_ROOT/packages/ai/src/providers/" 2>/dev/null; then
@@ -407,7 +413,7 @@ fi
 
 if [ $EVIDENCE -eq 1 ] && { [ "$G1" = "1" ] || [ "$G2" = "1" ] || [ "$G3" = "1" ]; }; then
     echo "PASS: deliberate fix pattern detected and a behavioral gate passed"
-    add_reward 0.10
+    add_reward 0.1429
 else
     echo "FAIL or unconditioned"
 fi
