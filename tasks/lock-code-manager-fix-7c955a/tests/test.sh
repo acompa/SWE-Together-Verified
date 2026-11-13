@@ -60,59 +60,86 @@ exit(1)
 " 2>/dev/null && v_g1=1
 
 # --- GOLD: async_setup() sets _setup_complete in BOTH the early-return path AND the normal completion ---
+# MLE-84 (group C): the user asked to "move everything from the giant try block
+# into another method. Maybe _async_setup" and to keep _setup_complete behind
+# the class. So this gate also accepts (a) set() calls in a self.* method that
+# async_setup awaits, and (b) a try/finally in async_setup whose finally calls
+# self._setup_complete.set(), with no return outside the try: that covers the
+# early-return and normal paths with one call.
 gid_g2="gold_setup_complete_both_paths"
 v_g2=0
 
 python3 -c "
 import ast
 tree = ast.parse(open('$BASE_PY').read())
+methods = {}
 for node in ast.walk(tree):
-    if isinstance(node, ast.AsyncFunctionDef) and node.name == 'async_setup':
-        # Count all self._setup_complete.set() calls in the function
-        set_count = 0
-        early_return_has_set = False
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Expr) and isinstance(sub.value, ast.Call):
-                call = sub.value
-                if isinstance(call.func, ast.Attribute) and call.func.attr == 'set':
-                    full = ast.unparse(call.func.value)
-                    if full == 'self._setup_complete':
-                        set_count += 1
-                        # Check if this is inside the early-return if block
-                        for parent in ast.walk(node):
-                            if isinstance(parent, ast.If):
-                                test_str = ast.unparse(parent.test)
-                                if 'coordinator' in test_str and 'not None' in test_str:
-                                    # Walk the if body for this .set() call
-                                    for inner in ast.walk(parent):
-                                        if inner is sub:
-                                            early_return_has_set = True
-                                            break
-        # We need at least 2: one in normal flow, one in early return
-        if set_count >= 2:
-            print(f'SET_COUNT={set_count} EARLY_RETURN={early_return_has_set}')
+    if isinstance(node, ast.ClassDef) and node.name == 'BaseLock':
+        for item in node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                methods[item.name] = item
+
+def is_set_call(n):
+    return (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == 'set' and ast.unparse(n.func.value) == 'self._setup_complete')
+
+def delegates(fn):
+    out = []
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.Await) and isinstance(sub.value, ast.Call):
+            f = sub.value.func
+            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == 'self' \\
+                    and f.attr in methods and f.attr != fn.name:
+                out.append(methods[f.attr])
+    return out
+
+node = methods.get('async_setup')
+if node is None:
+    print('async_setup not found'); exit(1)
+
+# (b) try/finally wrapping the whole body
+for i, stmt in enumerate(node.body):
+    if isinstance(stmt, ast.Try) and any(is_set_call(n) for f in stmt.finalbody for n in ast.walk(f)):
+        others = node.body[:i] + node.body[i + 1:]
+        if not any(isinstance(n, ast.Return) for o in others for n in ast.walk(o)):
+            print('FINALLY_SET covers all paths')
             exit(0)
-        else:
-            print(f'SET_COUNT={set_count} (need >=2)')
-            exit(1)
-print('async_setup not found')
+
+# original rule, counting set() calls in async_setup and any self.* method it awaits
+set_count = sum(1 for fn in [node] + delegates(node) for n in ast.walk(fn) if is_set_call(n))
+if set_count >= 2:
+    print(f'SET_COUNT={set_count}')
+    exit(0)
+print(f'SET_COUNT={set_count} (need >=2, or one in a finally covering the whole body)')
 exit(1)
 " 2>/dev/null && v_g2=1
 
 # --- GOLD: async_update_listener awaits lock._setup_complete.wait() on reuse path ---
+# MLE-84 (group C): the user asked not to touch _setup_complete from outside
+# the class ("make setup_complete public or wrap it somehow in the class",
+# "assert via a public helper on BaseLock"). So an awaited call to a BaseLock
+# method whose body awaits self._setup_complete.wait() also counts.
 gid_g3="gold_lock_reuse_await"
 v_g3=0
 
 python3 -c "
 import ast
+base = ast.parse(open('$BASE_PY').read())
+wait_helpers = set()
+for cls in ast.walk(base):
+    if isinstance(cls, ast.ClassDef) and cls.name == 'BaseLock':
+        for item in cls.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for n in ast.walk(item):
+                    if isinstance(n, ast.Await) and '_setup_complete' in ast.unparse(n.value) and 'wait' in ast.unparse(n.value):
+                        wait_helpers.add(item.name)
 tree = ast.parse(open('$INIT_PY').read())
 for node in ast.walk(tree):
     if isinstance(node, ast.AsyncFunctionDef) and node.name == 'async_update_listener':
         source = ast.unparse(node)
         # Check for the pattern: lock_entity_id in hass_data[CONF_LOCKS]
-        # followed by await ..._setup_complete.wait()
+        # followed by await ..._setup_complete.wait() or await lock.<helper>()
         if 'CONF_LOCKS' in source and 'hass_data' in source:
-            # Find await on _setup_complete.wait() within a CONF_LOCKS check
             for sub in ast.walk(node):
                 if isinstance(sub, ast.If):
                     test_str = ast.unparse(sub.test)
@@ -122,6 +149,10 @@ for node in ast.walk(tree):
                                 await_expr = ast.unparse(inner.value)
                                 if '_setup_complete' in await_expr and 'wait' in await_expr:
                                     print('FOUND await _setup_complete.wait() in lock reuse path')
+                                    exit(0)
+                                v = inner.value
+                                if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr in wait_helpers:
+                                    print(f'FOUND await {await_expr} (BaseLock helper wrapping _setup_complete.wait()) in lock reuse path')
                                     exit(0)
 print('NOT_FOUND')
 exit(1)
@@ -209,14 +240,31 @@ exit(1)
 gid_b1="bronze_anti_stub_async_setup"
 v_b1=0
 
+# MLE-84 (group C): when async_setup delegates to another self.* method (the
+# user asked to move the body into "_async_setup"), count the delegate's body.
 python3 -c "
 import ast
 tree = ast.parse(open('$BASE_PY').read())
-for node in ast.walk(tree):
-    if isinstance(node, ast.AsyncFunctionDef) and node.name == 'async_setup':
-        stmt_count = sum(1 for s in node.body if not isinstance(s, (ast.Pass, ast.Expr)))
-        if stmt_count > 3:
-            exit(0)
+methods = {}
+for cls in ast.walk(tree):
+    if isinstance(cls, ast.ClassDef) and cls.name == 'BaseLock':
+        for item in cls.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                methods[item.name] = item
+def count(fn):
+    return sum(1 for s in fn.body if not isinstance(s, (ast.Pass, ast.Expr)))
+node = methods.get('async_setup')
+if node is None:
+    exit(1)
+candidates = [node]
+for sub in ast.walk(node):
+    if isinstance(sub, ast.Await) and isinstance(sub.value, ast.Call):
+        f = sub.value.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == 'self' \\
+                and f.attr in methods and f.attr != 'async_setup':
+            candidates.append(methods[f.attr])
+if max(count(fn) for fn in candidates) > 3:
+    exit(0)
 exit(1)
 " 2>/dev/null && v_b1=1
 
