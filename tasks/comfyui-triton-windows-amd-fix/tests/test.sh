@@ -38,7 +38,6 @@ echo "SPARSE=$SPARSE"
 if [ -z "$TARGET" ]; then
     emit p2p_structure_intact false "target not found"
     emit t1_f2p_target_remediated false "no target"
-    emit t1_f2p_sparse_remediated false "no target"
     emit t1_f2p_no_buggy_pair false "no target"
     emit t1_f2p_scale_factor_preserved false "no target"
     printf "%.4f\n" 0 > "$REWARD_FILE"
@@ -126,7 +125,9 @@ run_v043_gate p2p_upstream_518584f9 'py_compile_changed_generic' 'cd /workspace/
 # Recompute reward using v043 weights.
 python3 - <<"V043_PY"
 import json, os
-WEIGHTS = {"t1_f2p_no_buggy_pair": 0.25, "t1_f2p_scale_factor_preserved": 0.15, "t1_f2p_sparse_remediated": 0.25, "t1_f2p_target_remediated": 0.35}
+# Group C (MLE-84): t1_f2p_sparse_remediated dropped (sparse_int8_attn.py is out of scope);
+# remaining weights renormalised from 0.75 to 1.0.
+WEIGHTS = {"t1_f2p_no_buggy_pair": 0.3333, "t1_f2p_scale_factor_preserved": 0.2, "t1_f2p_target_remediated": 0.4667}
 P2P_REGRESSION = ["p2p_structure_intact"]
 P2P_REGRESSION = ["p2p_upstream_518584f9"]
 verdicts = {}
@@ -240,19 +241,10 @@ else
 fi
 
 # ════════════════════════════════════════════════════════════
-# F2P 2 (0.25): SPARSE remediated similarly
+# F2P 2 (removed, MLE-84): the sparse_int8_attn.py remediation gate was
+# dropped. The instruction, user simulation and session only concern
+# ultravico/sageattn/attn_qk_int8_per_block.py; nothing asks for a second file.
 # ════════════════════════════════════════════════════════════
-if [ -n "$SPARSE" ] && [ -f "$SPARSE" ]; then
-    SPARSE_CATS=$(classify_file "$SPARSE")
-    echo "SPARSE_CATS=$SPARSE_CATS"
-    if [ -n "$SPARSE_CATS" ] && [ "$SPARSE_CATS" != "NONE" ] && [ "$SPARSE_CATS" != "PARSE_FAIL" ]; then
-        emit t1_f2p_sparse_remediated true "$SPARSE_CATS"
-    else
-        emit t1_f2p_sparse_remediated false "no remediation in sparse"
-    fi
-else
-    emit t1_f2p_sparse_remediated false "sparse file absent"
-fi
 
 # ════════════════════════════════════════════════════════════
 # F2P 3 (0.25): The exact buggy pair is NOT BOTH present.
@@ -461,16 +453,15 @@ esac
 
 # ════════════════════════════════════════════════════════════
 # Compute reward from gates.json
-# F2P weights: target_remediated=0.35, sparse_remediated=0.25,
-#              no_buggy_pair=0.25, scale_factor_preserved=0.15
+# F2P weights (renormalised after dropping sparse_remediated, MLE-84):
+#   target_remediated=0.4667, no_buggy_pair=0.3333, scale_factor_preserved=0.20
 # ════════════════════════════════════════════════════════════
 REWARD=$(python3 << 'PYEOF'
 import json
 weights = {
-    "t1_f2p_target_remediated": 0.35,
-    "t1_f2p_sparse_remediated": 0.25,
-    "t1_f2p_no_buggy_pair": 0.25,
-    "t1_f2p_scale_factor_preserved": 0.15,
+    "t1_f2p_target_remediated": 0.4667,
+    "t1_f2p_no_buggy_pair": 0.3333,
+    "t1_f2p_scale_factor_preserved": 0.20,
 }
 diagnostic_failed = False
 passed = {}
