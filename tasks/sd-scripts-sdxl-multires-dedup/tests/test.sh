@@ -483,15 +483,11 @@ echo ""
 echo "=== Upstream reward adjustment ==="
 python3 - <<'PYEOF'
 import json, os, sys
+# Only the two upstream gates are emitted to gates.json. The eight inner
+# t1/t4/t5/t7 IDs that used to be listed here (0.60 in total) were never
+# written, so the inner score was discarded. With them dropped, the inner
+# reward (T1-T9, weights summing to 1.0) fills the remaining 0.60 share.
 WEIGHTS = {
-    "t1_f2p_strategy_sd_multires": 0.12,
-    "t1_f2p_strategy_sd_load_size": 0.06,
-    "t4_f2p_skip_dup_field": 0.09,
-    "t4_f2p_skip_dup_dedup_logic": 0.09,
-    "t5_f2p_unwrap_function_behavioral": 0.09,
-    "t5_f2p_unwrap_orig_mod_handling": 0.06,
-    "t7_f2p_unet_orig_mod": 0.06,
-    "t7_f2p_unet_orig_mod_dispatch": 0.03,
     "f2p_upstream_unwrap_multires": 0.2,
     "f2p_upstream_skipdup_origmod": 0.2
 }

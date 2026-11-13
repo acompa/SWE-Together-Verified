@@ -319,6 +319,9 @@ reward = existing * inner_w
 for gate_id, (w, passed) in w_map.items():
     if passed:
         reward += w
+# The weights above sum to 0.90 and there is no inner reward, so normalise
+# to sum to 1.0 (relative weights unchanged); all gates passing scores 1.0.
+reward /= $total_weight
 print(f'{reward:.6f}')
 ")
     echo "$reward" > "$REWARD_FILE"

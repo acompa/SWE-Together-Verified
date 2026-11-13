@@ -321,6 +321,14 @@ emit_gate() {
     echo "{\"id\": \"$gid\", \"passed\": $passed, \"detail\": \"$detail\"}" >> "$GATES_FILE"
 }
 
+# Emit the four inner F2P gates under the IDs the reward tail's WEIGHTS name.
+# Without these lines the tail never sees them and discards the inner score.
+b() { [ "$1" -eq 1 ] && echo true || echo false; }
+emit_gate "f2p_install_local_nothrow" "$(b "$g1")" "install local no-Unsupported"
+emit_gate "f2p_remove_local_nothrow" "$(b "$g2")" "remove local no-Unsupported"
+emit_gate "f2p_install_local_completes" "$(b "$g3")" "install local completes"
+emit_gate "f2p_remove_local_completes" "$(b "$g4")" "remove local completes"
+
 # F2P upstream gate 1: vitest local install/remove tests exist and pass
 echo ""
 echo "=== Upstream F2P: vitest local install/remove tests exist and pass ==="

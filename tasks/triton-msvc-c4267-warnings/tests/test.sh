@@ -299,6 +299,11 @@ if [ "$NGA" -lt 1 ] && [ "$GATE_F" = "1" ]; then revert 0.09; fi
 NEG=$(awk -v r="$REWARD" 'BEGIN{print (r<0)?1:0}')
 if [ "$NEG" = "1" ]; then REWARD=0.0; fi
 
+# The inner gate weights above (A-F) sum to 0.87, so normalise the inner
+# reward to sum to 1.0 before the upstream tail scales it by inner_weight.
+# Relative weights are unchanged.
+REWARD=$(awk -v r="$REWARD" 'BEGIN{printf "%.6f", r/0.87}')
+
 echo "$REWARD" > /logs/verifier/reward.txt
 
 # ---- inner-claude upstream gates ----

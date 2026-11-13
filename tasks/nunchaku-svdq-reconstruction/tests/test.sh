@@ -295,6 +295,11 @@ if [ "${TIGHT:-0}" -ge 6 ]; then
     add_reward 0.20
 fi
 
+# The inner gate weights above sum to 0.95 (Gate 3's 0.15 is 0.10 + 0.05),
+# so normalise the inner reward to sum to 1.0 before the upstream tail
+# scales it by inner_weight. Relative weights are unchanged.
+REWARD=$(awk "BEGIN{printf \"%.4f\", $REWARD / 0.95}")
+
 # Diagnostic dump
 {
     echo "IMPORT_OK=$IMPORT_OK"

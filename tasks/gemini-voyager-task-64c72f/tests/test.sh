@@ -66,8 +66,10 @@ WEIGHTS = {
     "range_reset_preserves":          0.15,   # was 0.12
     "aria_label_update":              0.10,   # was 0.08
 }
-# Total = 0.80; remaining 0.20 is unallocated inner-share that stays 0
-# because there is no legacy reward source.
+# Total = 0.80; there is no legacy reward source for the remaining 0.20,
+# so normalise the weights to sum to 1.0 (relative weights unchanged).
+_total_w = sum(WEIGHTS.values())
+WEIGHTS = {gid: w / _total_w for gid, w in WEIGHTS.items()}
 
 verdicts = {}
 try:

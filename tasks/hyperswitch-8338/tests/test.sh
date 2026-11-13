@@ -311,7 +311,9 @@ except Exception:
 # P2P failures are diagnostics/penalty inputs; they never feed bounded penalty/diagnostics.
 # weighted-replace formula (c8bc168a standard, replaces additive)
 inner_weight = max(0.0, 1.0 - sum(float(w) for w in WEIGHTS.values()))
-reward = existing * inner_weight
+# The inner gate weights above are already pre-scaled to sum to
+# inner_weight, so the inner reward is added once, not scaled again.
+reward = min(existing, inner_weight)
 for gid, w in WEIGHTS.items():
     if verdicts.get(gid):
         reward += float(w)

@@ -216,6 +216,10 @@ with open("/logs/verifier/gates.json") as f:
 verdicts = {d["id"]: d["verdict"] for d in lines}
 
 weights = json.loads('''{"g1_indented_detection":0.20,"g2_short_no_fp":0.075,"g2b_short_indented_no_fp":0.075,"g3_single_quote_syntax":0.15,"g4_non_indented_still_works":0.10,"g5_line_count_excludes_delimiter":0.10}''')
+# The weights above sum to 0.70 and there is no inner reward, so normalise
+# them to sum to 1.0 (relative weights unchanged); all gates passing scores 1.0.
+_total_w = sum(weights.values())
+weights = {gid: w / _total_w for gid, w in weights.items()}
 
 # P2P_REGRESSION gates are informational only — diagnostic/penalty only
 p2p_failed = False
