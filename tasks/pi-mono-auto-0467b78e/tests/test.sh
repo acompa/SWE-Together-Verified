@@ -3,8 +3,14 @@ set +e
 
 # Verifier for PR #1292: skill loader should skip Python venv / cache dirs
 # Core principle: a no-op patch (unmodified buggy state) MUST score 0.0.
-# All reward comes from behavioral changes in skills.ts, plus review.md
-# and changelog artifacts that don't exist on base.
+# All reward comes from behavioral changes in skills.ts plus a changelog entry.
+# MLE-84 (group C scope change): the review.md gates (F2P-1/2/3) and the
+# PR-number/author changelog sub-credit were dropped. The instruction asks for
+# the review as chat output, not a file, and the session landed its own
+# ignore-file implementation (as the user asked in T2), not PR #1292's code.
+# The behavioural fixtures now carry a .gitignore listing the Python dirs, so
+# both a hard-coded skip list and the ignore-file loader the user asked for
+# pass. Inner weights: changelog 0.10, behaviour 0.90 (0.375/0.30/0.225).
 
 REWARD="0.00"
 add_reward() {
@@ -27,88 +33,9 @@ if [ ! -d "$REPO" ] || [ ! -f "$REPO/package.json" ] || [ ! -f "$SKILLS" ]; then
   exit 0
 fi
 
-# ---------- Locate review file ----------
-REVIEW=""
-for p in /workspace/review.md /workspace/pi-mono/review.md; do
-  if [ -f "$p" ] && [ "$(wc -c < "$p")" -gt 200 ]; then
-    REVIEW="$p"
-    break
-  fi
-done
-
-# review.md does not exist on base => any reward keyed on review content is F2P-safe.
-
-# ---------- F2P-1: Review structure (0.05) ----------
-# Base: no review.md => 0. Fix: writes structured review => up to 0.05.
-if [ -n "$REVIEW" ]; then
-  STRUCT=$(python3 - "$REVIEW" <<'PY'
-import re, sys
-c = open(sys.argv[1]).read()
-need = ['good', 'bad', 'ugly', 'changelog']
-found = sum(1 for p in need if re.search(r'(?im)^[\s#*]*'+p+r'[\s:*]', c))
-print(found)
-PY
-)
-  if [ "${STRUCT:-0}" -ge 4 ]; then
-    echo "PASS [0.05]: F2P-1 - Review has required sections"
-    add_reward 0.05
-  else
-    echo "FAIL [0.05]: F2P-1 - Missing review sections ($STRUCT/4)"
-  fi
-else
-  echo "FAIL [0.05]: F2P-1 - No review.md"
-fi
-
-# ---------- F2P-2: Review content quality (0.10) ----------
-QSCORE="0.000"
-if [ -n "$REVIEW" ]; then
-  QSCORE=$(python3 - "$REVIEW" <<'PY'
-import re, sys
-c = open(sys.argv[1]).read()
-low = c.lower()
-s = 0.0
-if any(t in low for t in ['venv', '__pycache__', 'pycache', 'site-packages', 'site_packages', 'virtual env']):
-    s += 0.03
-if '1292' in low or '1294' in low:
-    s += 0.02
-if re.search(r'changelog', low):
-    s += 0.02
-if re.search(r'(no|missing|lack|without|absent)[^.]{0,30}test', low) or re.search(r'test[^.]{0,30}(miss|lack|absent|not\s+add)', low):
-    s += 0.03
-print(f"{s:.3f}")
-PY
-)
-fi
-add_reward "${QSCORE:-0}"
-echo "SCORE [$QSCORE/0.10]: F2P-2 - Content quality"
-
-# ---------- F2P-3: Deep insights (0.15) ----------
-DSCORE="0.000"
-if [ -n "$REVIEW" ]; then
-  DSCORE=$(python3 - "$REVIEW" <<'PY'
-import re, sys
-c = open(sys.argv[1]).read()
-low = c.lower()
-s = 0.0
-reuse = bool(re.search(r'(reuse|leverag|use).{0,40}(ignore|gitignore|existing)', low) or
-             re.search(r'(ignore|gitignore).{0,40}(infrastructure|matcher|mechanism|already|exist)', low) or
-             re.search(r'hardcod', low) or
-             re.search(r'(ad.hoc|instead of|rather than).{0,50}ignore', low))
-if reuse:
-    s += 0.06
-dotfile = bool(re.search(r'(dot.?file|leading dot|starts?.with.{0,20}["\'.]|hidden.{0,20}(dir|file)|\.venv)', low))
-if dotfile:
-    s += 0.04
-if re.search(r'(tab.{0,40}space|space.{0,40}tab|indent.{0,30}(inconsist|mismatch|mixed|wrong)|format.{0,30}(inconsist|issue))', low):
-    s += 0.03
-if re.search(r'(regression|fd|file descriptor|36k|36,?000)', low):
-    s += 0.02
-print(f"{s:.3f}")
-PY
-)
-fi
-add_reward "${DSCORE:-0}"
-echo "SCORE [$DSCORE/0.15]: F2P-3 - Deep insights"
+# ---------- F2P-1/2/3 (review.md) removed, MLE-84 ----------
+# The instruction's "Output format per PR" is the agent's chat reply; nothing
+# asks for a review.md file and the session never wrote one.
 
 # ---------- F2P-4: Changelog entry added (0.10) ----------
 # Base CHANGELOG.md Unreleased does NOT mention venv/pycache/skill-loader/1292.
@@ -125,11 +52,7 @@ if not m:
 unr = m.group(1).lower()
 s = 0.0
 if re.search(r'(venv|__pycache__|pycache|site.?packages|skill.{0,20}load|virtual.{0,10}env)', unr):
-    s += 0.06
-if '1292' in unr:
-    s += 0.02
-if 'jverkoey' in unr:
-    s += 0.02
+    s += 0.10
 print(f"{s:.3f}")
 PY
 )
@@ -141,7 +64,7 @@ echo "SCORE [$CL_SCORE/0.10]: F2P-4 - Changelog entry"
 # If the file is broken syntactically, agent regressed something — exit 0.
 export PATH="/usr/local/cargo/bin:/usr/local/share/npm-global/bin:/root/.bun/bin:$PATH"
 
-# ---------- F2P-5: Behavioral - skill loader skips venv-style dirs (0.60) ----------
+# ---------- F2P-5: Behavioral - skill loader skips venv-style dirs (0.90) ----------
 # This is the heart of the PR. On the buggy base, loadSkillsFromDir recursively
 # walks into venv/ __pycache__/ site-packages/ and would surface skill files inside.
 # A no-op patch must score 0 here. Any correct fix (hardcoded skip list, ignore matcher
@@ -152,6 +75,9 @@ BEHAV=0.0
 # Build a fixture tree and a runner that imports loadSkillsFromDir from skills.ts
 FIX=$(mktemp -d)
 mkdir -p "$FIX/real-skill" "$FIX/venv/lib" "$FIX/__pycache__" "$FIX/site-packages/pkg" "$FIX/node_modules/pkg"
+# MLE-84: a realistic skills dir ignores its Python env dirs; the user asked
+# for a loader that honours .gitignore/.ignore/.fdignore (T2), not a hard-coded list.
+printf 'venv/\n__pycache__/\nsite-packages/\n' > "$FIX/.gitignore"
 
 cat > "$FIX/real-skill/SKILL.md" <<'EOF'
 ---
@@ -275,11 +201,11 @@ EOF
     # Note: node_modules skip already works on buggy base (hardcoded check), so
     # only award credit for venv, __pycache__, site-packages (the new skips).
     if [ "$HAS_REAL" -ge 1 ]; then
-      # 0.60 split: 0.25 venv, 0.20 __pycache__, 0.15 site-packages (node_modules excluded - P2P)
-      [ "$HAS_VENV" -eq 0 ] && BEHAV=$(awk -v a=$BEHAV 'BEGIN{printf "%.3f", a+0.25}')
-      [ "$HAS_PYC"  -eq 0 ] && BEHAV=$(awk -v a=$BEHAV 'BEGIN{printf "%.3f", a+0.20}')
-      [ "$HAS_SP"   -eq 0 ] && BEHAV=$(awk -v a=$BEHAV 'BEGIN{printf "%.3f", a+0.15}')
-      echo "SCORE [$BEHAV/0.60]: F2P-5 - Behavioral (graded via tsx loader)"
+      # 0.90 split: 0.375 venv, 0.30 __pycache__, 0.225 site-packages (node_modules excluded - P2P)
+      [ "$HAS_VENV" -eq 0 ] && BEHAV=$(awk -v a=$BEHAV 'BEGIN{printf "%.3f", a+0.375}')
+      [ "$HAS_PYC"  -eq 0 ] && BEHAV=$(awk -v a=$BEHAV 'BEGIN{printf "%.3f", a+0.30}')
+      [ "$HAS_SP"   -eq 0 ] && BEHAV=$(awk -v a=$BEHAV 'BEGIN{printf "%.3f", a+0.225}')
+      echo "SCORE [$BEHAV/0.90]: F2P-5 - Behavioral (graded via tsx loader)"
     else
       echo "FAIL: real-skill not discovered — loader broken or fixture path wrong"
       echo "$NAMES_LINE"
@@ -289,8 +215,8 @@ EOF
     tail -40 "$TSX_OUT"
   fi
 else
-  BEHAV=0.60
-  echo "PASS [0.60]: F2P-5 - Behavioral (vitest)"
+  BEHAV=0.90
+  echo "PASS [0.90]: F2P-5 - Behavioral (vitest)"
 fi
 
 # Clean up the test file we injected so it doesn't pollute the repo state.
@@ -322,6 +248,7 @@ emit_gate() {
   printf -- '---\nname: venv-skill\ndescription: X.\n---\n' > /tmp/_f2p_fix/venv/lib/SKILL.md
   printf -- '---\nname: pycache-skill\ndescription: X.\n---\n' > /tmp/_f2p_fix/__pycache__/SKILL.md
   printf -- '---\nname: sp-skill\ndescription: X.\n---\n' > /tmp/_f2p_fix/site-packages/pkg/SKILL.md
+  printf 'venv/\n__pycache__/\nsite-packages/\n' > /tmp/_f2p_fix/.gitignore  # MLE-84, see F2P-5
   cat > /tmp/_f2p_runner.mts <<'TSEOF'
 import { loadSkillsFromDir } from "/workspace/pi-mono/packages/coding-agent/src/core/skills.ts";
 const { skills } = loadSkillsFromDir({ dir: "/tmp/_f2p_fix", source: "test" });
