@@ -11,5 +11,5 @@ __all__ = [
 # UserEnabledClaudeCode / UserEnabledCodex are not
 # re-exported here — they're lazy-loaded by runner.py via import_path so
 # that importing this package doesn't pull in harbor (which has a heavier
-# transitive dep graph). Use the explicit module path:
-#   from user_agent.agents.user_enabled_codex import UserEnabledCodex
+# transitive dep graph). Import them from their explicit module path,
+# e.g. ``user_agent.agents.user_enabled_codex``.

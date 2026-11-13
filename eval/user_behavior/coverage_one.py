@@ -43,6 +43,8 @@ SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "coverage_system.md"
 
 DEFAULT_MODEL = "gemini/gemini-3.1-pro-preview"
 
+logger = logging.getLogger(__name__)
+
 
 class _OAuthLiteLLMShim:
     """Mimic harbor LiteLLM's `.call()` interface but hit Anthropic Messages API
@@ -61,7 +63,7 @@ class _OAuthLiteLLMShim:
         self._temperature = temperature
         self._oauth = oauth_token
 
-    async def call(self, prompt: str, message_history=None, tools=None, **_kwargs):
+    async def call(self, prompt: str, message_history=None, **_kwargs):
         import httpx
 
         system_msg = ""
@@ -93,7 +95,7 @@ class _OAuthLiteLLMShim:
         # Retry on transient 429/5xx.
         backoffs = (5, 15, 30, 60, 120, 240)
         async with httpx.AsyncClient(timeout=300.0) as client:
-            for i, wait in enumerate((*backoffs, 0)):
+            for wait in (*backoffs, 0):
                 r = await client.post(
                     "https://api.anthropic.com/v1/messages",
                     json=body,
@@ -275,12 +277,13 @@ def normalize_match_table(
             conf = 0.0
         conf = max(0.0, min(1.0, float(conf)))
         mtidx = entry.get("matched_trial_idx")
-        if mtidx is not None:
-            if not isinstance(mtidx, int) or not (0 <= mtidx < n_trial):
-                warnings.append(
-                    f"intent {iid} matched_trial_idx={mtidx} out of [0,{n_trial})"
-                )
-                mtidx = None
+        if mtidx is not None and (
+            not isinstance(mtidx, int) or not (0 <= mtidx < n_trial)
+        ):
+            warnings.append(
+                f"intent {iid} matched_trial_idx={mtidx} out of [0,{n_trial})"
+            )
+            mtidx = None
         # If null match but high confidence, that's contradictory — zero it
         if mtidx is None and conf > 0:
             warnings.append(f"intent {iid}: null match but confidence={conf}; zeroed")
@@ -386,9 +389,7 @@ async def judge_one_trial(
 
     # Step 1: ensure intents are extracted (cached)
     if auto_extract and not (task_dir / "oracle_intents.json").exists():
-        logging.info(
-            "oracle_intents.json missing; extracting now for %s", task_dir.name
-        )
+        logger.info("oracle_intents.json missing; extracting now for %s", task_dir.name)
         await extract_intents_one(task_dir=task_dir, model=model)
     intents = load_intents(task_dir)
     sim = load_trial_sim_msgs(trial_dir, task_dir)
@@ -442,13 +443,17 @@ async def judge_one_trial(
         except (json.JSONDecodeError, ValueError) as e:
             last_err = f"{type(e).__name__}: {e}"
             if attempt < max_retries:
-                logging.warning(
+                logger.warning(
                     "parse fail attempt %d: %s — retrying", attempt + 1, last_err
                 )
                 continue
             raise RuntimeError(
                 f"could not parse match table after {max_retries + 1} attempts: {last_err}"
-            )
+            ) from e
+    if table_raw is None:
+        raise RuntimeError(
+            f"no match-table attempts were made (max_retries={max_retries})"
+        )
 
     # Step 4: normalize + score
     table, warnings = normalize_match_table(table_raw, len(intents), len(sim))

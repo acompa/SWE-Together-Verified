@@ -258,7 +258,7 @@ def _extract_gt_session_duration(task_dir: Path) -> float | None:
             t1 = datetime.fromisoformat(end)
             return (t1 - t0).total_seconds()
     except Exception as exc:
-        log.debug("Could not extract GT session duration: %s", exc)
+        log.debug("Could not extract GT session duration: %s", exc, exc_info=True)
 
     return None
 
@@ -339,13 +339,13 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
     # Compute GT-based message guidance range (soft target, no hard cap)
     gt_count = len(user_messages)
     msg_low, msg_high = _compute_message_guidance(gt_count)
-    log.info("Message guidance: %d–%d (from GT=%d)", msg_low, msg_high, gt_count)
+    log.info("Message guidance: %d\u2013%d (from GT=%d)", msg_low, msg_high, gt_count)
 
     # Inject guidance into session analysis so user sim sees it
     guidance_note = (
         f"\n\n## Message Guidance (auto-generated)\n"
         f"The real user sent {gt_count} messages in the original session. "
-        f"Aim for **{msg_low}–{msg_high} messages** total. "
+        f"Aim for **{msg_low}\u2013{msg_high} messages** total. "
         f"This is a soft target — send fewer if the agent handles everything "
         f"well, send more if it needs correction. Do NOT treat any cap in "
         f"the session analysis above as a hard limit; use this range instead.\n\n"
@@ -456,7 +456,7 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
         # OpenRouter: use a local LiteLLM proxy inside the E2B sandbox.
         # Claude Code sends Anthropic beta headers that OpenRouter rejects for
         # non-Anthropic models. The proxy (with drop_params=true) strips them.
-        # Ref: agentsmd-rl/scripts/eval_models_overnight.sh
+        # See agentsmd-rl/scripts/eval_models_overnight.sh for the reference setup.
         or_model = action_model.split("/", 1)[1]  # strip "openrouter/"
         proxy_port = "4210"
         # Tell Claude Code to connect to localhost proxy
@@ -631,9 +631,7 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
     print("=" * 60)
 
     # Write timing.json into each trial directory for this task
-    _write_timing(
-        task_dir, Path(args.trials_dir), task_name, trial_elapsed, gt_duration
-    )
+    _write_timing(Path(args.trials_dir), task_name, trial_elapsed, gt_duration)
 
     # Copy user_simulation_prompt.md into trial dirs so it gets uploaded with traces
     _copy_sim_prompts_to_trials(task_dir, Path(args.trials_dir))
@@ -646,7 +644,6 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
 
 
 def _write_timing(
-    task_dir: Path,
     trials_dir: Path,
     task_name: str,
     trial_elapsed: float,
@@ -753,7 +750,7 @@ def _auto_upload_traces():
             check=False,
         )
         log.info("Traces uploaded successfully")
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError) as e:
         log.warning("Auto-upload failed (non-fatal): %s", e)
 
 

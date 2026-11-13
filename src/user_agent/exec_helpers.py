@@ -79,7 +79,6 @@ async def exec_with_budget(environment, exec_input, *, start_time: float):
             # +30s slack so e2b's own timeout_sec fires first if respected
             timeout=cap_sec + 30,
         )
-        return result, False
     except TimeoutError:
         msg = (
             f"[wrapper] exec capped at {cap_sec}s "
@@ -87,3 +86,5 @@ async def exec_with_budget(environment, exec_input, *, start_time: float):
         )
         log.warning(msg)
         return _TimeoutResult(stderr=msg), True
+    else:
+        return result, False

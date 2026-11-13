@@ -55,7 +55,7 @@ from eval.user_behavior import user_metrics as kg  # taxonomy + User Correction 
 sys.path.insert(0, str(REPO_ROOT / "src"))
 try:
     from eval_infra_sentinel import classify_or_load as _classify_infra
-except Exception:
+except ImportError:
     _classify_infra = None
 
 # Correctness pass bar.
@@ -256,8 +256,7 @@ def _trial_runtime_sec(trial_dir: Path) -> float | None:
     if s and f:
         try:
             return (
-                datetime.fromisoformat(f.replace("Z", "+00:00"))
-                - datetime.fromisoformat(s.replace("Z", "+00:00"))
+                datetime.fromisoformat(f) - datetime.fromisoformat(s)
             ).total_seconds()
         except (ValueError, TypeError):
             pass
@@ -292,6 +291,7 @@ def _is_infra_failed(trial_dir: Path) -> bool:
     try:
         return _classify_infra(trial_dir).status == "infra_failed"
     except Exception:
+        logger.debug("infra classification failed for %s", trial_dir, exc_info=True)
         return False
 
 
@@ -430,7 +430,7 @@ def aggregate_per_task(trials_by_task: dict[str, list[dict]]) -> list[dict]:
             {
                 "task": task,
                 "n_total": len(trials),
-                # correctness (judge)
+                # Correctness (judge) fields
                 "mean_judge": round(mean_judge, 4) if mean_judge is not None else None,
                 "var_judge": round(var_judge, 4),
                 "pass_at_1": round(p1, 4) if p1 is not None else None,

@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import glob
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -38,6 +39,8 @@ from eval.user_behavior.coverage_one import (
     load_trial_sim_msgs,
     parse_json,
 )
+
+log = logging.getLogger(__name__)
 
 TAG_SYS = (
     _HERE.parent / "prompts" / "tag_messages_system.md"
@@ -81,6 +84,7 @@ async def _ask(llm, system: str, user: str, attempts: int = 3) -> dict:
             if att == attempts - 1:
                 raise
             await asyncio.sleep(4)
+    raise ValueError(f"attempts must be >= 1, got {attempts}")
 
 
 async def tag_one(llm, trial_dir: Path, task_dir: Path | None) -> list[dict]:
@@ -120,17 +124,29 @@ def _resolve_dirs(verdict_path: str, verdict: dict):
     return Path(td), (Path(tk) if tk else None)
 
 
+def _read_json(path: str) -> dict:
+    with open(path) as f:
+        return json.load(f)
+
+
+def _write_json(path: str, obj: dict) -> None:
+    with open(path, "w") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+
+
 async def _tag_into_verdict(llm, sem, vp: str, force: bool):
     async with sem:
         try:
-            v = json.load(open(vp))
-        except Exception:
+            v = await asyncio.to_thread(_read_json, vp)
+        except (OSError, ValueError):
+            log.debug("unreadable verdict %s; starting fresh", vp, exc_info=True)
             v = {}
         if v.get("trial_msg_tags") and not force:
             return "skip"
         try:
             rows = await tag_one(llm, *_resolve_dirs(vp, v))
         except Exception as e:
+            log.debug("tagging failed for %s", vp, exc_info=True)
             return f"err: {type(e).__name__}: {e}"[:160]
         v["trial_msg_tags"] = rows
         m = kg.metrics_from_rows(rows)  # persist the derived User Correction metric
@@ -139,7 +155,7 @@ async def _tag_into_verdict(llm, sem, vp: str, force: bool):
         v.pop(
             "trial_msg_specificity", None
         )  # drop the old single-label kind_hint/tier block
-        json.dump(v, open(vp, "w"), ensure_ascii=False, indent=2)
+        await asyncio.to_thread(_write_json, vp, v)
         return "ok"
 
 

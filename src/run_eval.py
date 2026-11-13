@@ -37,6 +37,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import TypedDict
 
 # Ensure src/ and harbor/ are importable
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -174,9 +175,7 @@ def is_task_completed(task_name: str, trials_dir: Path) -> bool:
     return False
 
 
-def build_agent_env(
-    model_arg: str, action_model: str, action_key: str
-) -> dict[str, str]:
+def build_agent_env(model_arg: str, action_key: str) -> dict[str, str]:
     """Build the agent environment variables for proxy/provider routing.
 
     Returns a dict that goes into AgentConfig.env → agent's extra_env →
@@ -410,7 +409,7 @@ def build_trial_config(
     guidance_note = (
         f"\n\n## Message Guidance (auto-generated)\n"
         f"The real user sent {gt_count} messages in the original session. "
-        f"Aim for **{msg_low}–{msg_high} messages** total. "
+        f"Aim for **{msg_low}\u2013{msg_high} messages** total. "
         f"This is a soft target — send fewer if the agent handles everything "
         f"well, send more if it needs correction. Do NOT treat any cap in "
         f"the session analysis above as a hard limit; use this range instead.\n\n"
@@ -654,6 +653,7 @@ def _build_trajectories(trials_dir: Path):
         timeout=120,
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.stdout:
         for line in result.stdout.strip().split("\n"):
@@ -700,7 +700,6 @@ def _sanitize_and_upload(trials_dir: Path):
 
     scripts_dir = REPO_ROOT / "scripts"
     sanitize_script = scripts_dir / "sanitize_traces.py"
-    upload_script = scripts_dir / "upload_traces.py"
     # Resolve a usable python3: prefer the same interpreter we're already running
     # (works whether we were invoked from the main repo or a worktree without its
     # own .venv); fall back to REPO_ROOT/.venv for backward compat with hosts that
@@ -759,12 +758,54 @@ def _sanitize_and_upload(trials_dir: Path):
                     skipped += 1
                     continue
             except Exception:
-                pass
+                # Missing object or failed HEAD: fall through and upload.
+                log.debug("head_object failed for %s", key, exc_info=True)
             s3.upload_file(str(path), bucket, key)
             uploaded += 1
         log.info("Traces uploaded: %d new, %d skipped", uploaded, skipped)
     except Exception as e:
-        log.warning("Trace upload failed (non-fatal): %s", e)
+        log.warning("Trace upload failed (non-fatal): %s", e, exc_info=True)
+
+
+def _git_metadata() -> tuple[str, str, str]:
+    """Return (sha, exact tag or "untagged", "clean"/"dirty") for REPO_ROOT."""
+    import subprocess as _sp
+
+    git_sha = _sp.run(
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        check=False,
+    ).stdout.strip()
+    git_tag = (
+        _sp.run(
+            ["git", "describe", "--tags", "--exact-match"],
+            capture_output=True,
+            text=True,
+            cwd=str(REPO_ROOT),
+            check=False,
+        ).stdout.strip()
+        or "untagged"
+    )
+    git_dirty = (
+        "clean"
+        if _sp.run(
+            ["git", "diff", "--quiet"], cwd=str(REPO_ROOT), check=False
+        ).returncode
+        == 0
+        else "dirty"
+    )
+    return git_sha, git_tag, git_dirty
+
+
+class _ResultStat(TypedDict):
+    task: str
+    trial: str
+    reward: float | None
+    interventions: int
+    actions: list[str]
+    error: str | None
 
 
 async def main():
@@ -841,7 +882,7 @@ async def main():
     )
 
     # Build shared agent env (proxy config — same for all tasks)
-    agent_env = build_agent_env(args.model, action_model, action_key)
+    agent_env = build_agent_env(args.model, action_key)
     log.info(
         "Provider: %s → agent_env keys: %s",
         args.model.split("/")[0],
@@ -911,28 +952,10 @@ async def main():
         log.info("Skip existing: %d → %d tasks", before, len(task_names))
 
     # Reproducibility metadata
-    import subprocess as _sp
-
-    git_sha = _sp.run(
-        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=str(REPO_ROOT)
-    ).stdout.strip()
-    git_tag = (
-        _sp.run(
-            ["git", "describe", "--tags", "--exact-match"],
-            capture_output=True,
-            text=True,
-            cwd=str(REPO_ROOT),
-        ).stdout.strip()
-        or "untagged"
-    )
-    git_dirty = (
-        "clean"
-        if _sp.run(["git", "diff", "--quiet"], cwd=str(REPO_ROOT)).returncode == 0
-        else "dirty"
-    )
+    git_sha, git_tag, git_dirty = await asyncio.to_thread(_git_metadata)
     from datetime import datetime
 
-    started_at = datetime.now().isoformat()
+    started_at = datetime.now().astimezone().replace(tzinfo=None).isoformat()
 
     print(f"\n{'=' * 70}")
     print("In-Process Eval (Harbor LocalOrchestrator)")
@@ -1080,7 +1103,7 @@ async def main():
         return len(actions), actions
 
     # Build per-result stats
-    result_stats = []
+    result_stats: list[_ResultStat] = []
     for r in sorted(results, key=lambda x: x.task_name):
         rv = _extract_reward(r)
         interventions, actions = _count_user_interventions(r.trial_name)

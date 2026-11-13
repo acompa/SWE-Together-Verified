@@ -431,6 +431,9 @@ async def handle_chat_completions(request: web.Request) -> web.StreamResponse:
     try:
         chat_body = await request.json()
     except Exception as e:
+        log.warning(
+            "chat/completions: rejecting unparsable request body", exc_info=True
+        )
         return web.json_response({"error": f"bad json: {e}"}, status=400)
 
     streaming = bool(chat_body.get("stream"))
@@ -459,59 +462,63 @@ async def handle_chat_completions(request: web.Request) -> web.StreamResponse:
             connect=30,
             total=None,
         )
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(
                 UPSTREAM_URL,
                 headers=headers,
                 json=upstream_body,
-            ) as r:
-                if r.status == 401 and retry_on_401:
-                    log.warning("upstream 401 — reloading auth.json")
-                    auth.reload()
-                    return await stream_upstream(retry_on_401=False)
-                if r.status >= 400:
-                    body_bytes = await r.read()
-                    log.error("upstream %d: %s", r.status, body_bytes[:500])
-                    err_msg = f"upstream {r.status}: {body_bytes.decode(errors='replace')[:500]}"
-                    if streaming:
-                        chunk = translator._envelope(
-                            {"content": f"[proxy: {err_msg}]"},
-                            finish_reason="stop",
-                        )
-                        await _write_sse_chunk(response, chunk)
-                        await response.write(b"data: [DONE]\n\n")
-                    else:
-                        await response.write(json.dumps({"error": err_msg}).encode())
-                    return r.status
+            ) as r,
+        ):
+            if r.status == 401 and retry_on_401:
+                log.warning("upstream 401 — reloading auth.json")
+                auth.reload()
+                return await stream_upstream(retry_on_401=False)
+            if r.status >= 400:
+                body_bytes = await r.read()
+                log.error("upstream %d: %s", r.status, body_bytes[:500])
+                err_msg = (
+                    f"upstream {r.status}: {body_bytes.decode(errors='replace')[:500]}"
+                )
+                if streaming:
+                    chunk = translator._envelope(
+                        {"content": f"[proxy: {err_msg}]"},
+                        finish_reason="stop",
+                    )
+                    await _write_sse_chunk(response, chunk)
+                    await response.write(b"data: [DONE]\n\n")
+                else:
+                    await response.write(json.dumps({"error": err_msg}).encode())
+                return r.status
 
-                current_event: str | None = None
-                # aiohttp StreamReader doesn't have aiter_lines; readline()
-                # returns until LF (handles LF/CRLF). Empty bytes ⇒ EOF.
-                while True:
-                    raw = await r.content.readline()
-                    if not raw:
-                        break
-                    line = raw.rstrip(b"\r\n").decode("utf-8", errors="replace")
-                    if not line:
-                        current_event = None
+            current_event: str | None = None
+            # aiohttp StreamReader doesn't have aiter_lines; readline()
+            # returns until LF (handles LF/CRLF). Empty bytes ⇒ EOF.
+            while True:
+                raw = await r.content.readline()
+                if not raw:
+                    break
+                line = raw.rstrip(b"\r\n").decode("utf-8", errors="replace")
+                if not line:
+                    current_event = None
+                    continue
+                if line.startswith("event:"):
+                    current_event = line[6:].strip()
+                    continue
+                if line.startswith("data:"):
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
                         continue
-                    if line.startswith("event:"):
-                        current_event = line[6:].strip()
+                    try:
+                        data = json.loads(data_str)
+                    except json.JSONDecodeError:
                         continue
-                    if line.startswith("data:"):
-                        data_str = line[5:].strip()
-                        if not data_str or data_str == "[DONE]":
-                            continue
-                        try:
-                            data = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        chunks = translator.translate(current_event or "", data)
-                        for ch in chunks:
-                            if streaming:
-                                await _write_sse_chunk(response, ch)
-                            else:
-                                nonlocal_chunks.append(ch)
+                    chunks = translator.translate(current_event or "", data)
+                    for ch in chunks:
+                        if streaming:
+                            await _write_sse_chunk(response, ch)
+                        else:
+                            nonlocal_chunks.append(ch)
         if streaming:
             await response.write(b"data: [DONE]\n\n")
         else:
@@ -674,6 +681,7 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
     try:
         body = await request.json()
     except Exception as e:
+        log.warning("responses: rejecting unparsable request body", exc_info=True)
         return web.json_response({"error": f"bad json: {e}"}, status=400)
 
     raw_model = body.get("model", "")
@@ -723,53 +731,55 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
             connect=30,
             total=None,
         )
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(
                 UPSTREAM_URL,
                 headers=headers,
                 json=body,
-            ) as r:
-                if r.status == 401 and retry_on_401:
-                    log.warning("upstream 401 — reloading auth.json")
-                    auth.reload()
-                    return await proxy(retry_on_401=False)
-                if r.status >= 400:
-                    body_bytes = await r.read()
-                    log.error("upstream %d: %s", r.status, body_bytes[:500])
-                    if streaming:
-                        # Emit a properly-typed Responses-API event so the
-                        # client's ai-sdk parser doesn't choke on schema
-                        # validation. Without a `type` field, ai-sdk's
-                        # zod-style validator throws
-                        # "Type validation failed: Value: {error:...}" and
-                        # the whole OpenCode session dies. `response.failed`
-                        # is the documented terminal event for failed runs.
-                        err_payload = body_bytes.decode(errors="replace")[:1000]
-                        failed_event = {
-                            "type": "response.failed",
-                            "response": {
-                                "id": "resp_proxy_error",
-                                "object": "response",
-                                "status": "failed",
-                                "error": {
-                                    "code": f"upstream_{r.status}",
-                                    "message": err_payload,
-                                },
+            ) as r,
+        ):
+            if r.status == 401 and retry_on_401:
+                log.warning("upstream 401 — reloading auth.json")
+                auth.reload()
+                return await proxy(retry_on_401=False)
+            if r.status >= 400:
+                body_bytes = await r.read()
+                log.error("upstream %d: %s", r.status, body_bytes[:500])
+                if streaming:
+                    # Emit a properly-typed Responses-API event so the
+                    # client's ai-sdk parser doesn't choke on schema
+                    # validation. Without a `type` field, ai-sdk's
+                    # zod-style validator throws
+                    # "Type validation failed: Value: {error:...}" and
+                    # the whole OpenCode session dies. `response.failed`
+                    # is the documented terminal event for failed runs.
+                    err_payload = body_bytes.decode(errors="replace")[:1000]
+                    failed_event = {
+                        "type": "response.failed",
+                        "response": {
+                            "id": "resp_proxy_error",
+                            "object": "response",
+                            "status": "failed",
+                            "error": {
+                                "code": f"upstream_{r.status}",
+                                "message": err_payload,
                             },
-                        }
-                        await response.write(b"event: response.failed\n")
-                        await response.write(
-                            f"data: {json.dumps(failed_event)}\n\n".encode()
-                        )
-                        await response.write(b"data: [DONE]\n\n")
-                    else:
-                        await response.write(body_bytes)
-                    return r.status
-                # Pass through SSE bytes verbatim — OpenCode already parses
-                # native Responses-API events, no translation needed.
-                async for chunk in r.content.iter_any():
-                    if chunk:
-                        await response.write(chunk)
+                        },
+                    }
+                    await response.write(b"event: response.failed\n")
+                    await response.write(
+                        f"data: {json.dumps(failed_event)}\n\n".encode()
+                    )
+                    await response.write(b"data: [DONE]\n\n")
+                else:
+                    await response.write(body_bytes)
+                return r.status
+            # Pass through SSE bytes verbatim — OpenCode already parses
+            # native Responses-API events, no translation needed.
+            async for chunk in r.content.iter_any():
+                if chunk:
+                    await response.write(chunk)
         return 200
 
     try:
@@ -790,7 +800,7 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
 # ──────────────────────────────────────────────────────────────────────
 
 
-async def handle_models(request: web.Request) -> web.Response:
+async def handle_models(_request: web.Request) -> web.Response:
     """Minimal /v1/models response so LiteLLM's pre-flight probe passes."""
     return web.json_response(
         {

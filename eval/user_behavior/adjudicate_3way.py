@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Stage 3b — 3-way correction adjudication.
 
 *** REPORTED SOURCE OF TRUTH ***  The User Correction numbers in the paper's
@@ -35,6 +34,7 @@ import argparse
 import asyncio
 import glob
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -47,6 +47,8 @@ from eval.user_behavior.coverage_one import (
     load_trial_sim_msgs,
     parse_json,
 )
+
+log = logging.getLogger(__name__)
 
 SYSTEM = (
     REPO / "eval" / "user_behavior" / "prompts" / "tag_messages_system.md"
@@ -103,6 +105,16 @@ class ArbiterLLM:
             }
 
 
+def _read_json(path: str) -> dict:
+    with open(path) as f:
+        return json.load(f)
+
+
+def _write_json(path: str, obj: dict) -> None:
+    with open(path, "w") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+
+
 def _disputed(a_tags, b_tags):
     return any((lab in a_tags) != (lab in b_tags) for lab in LAYERS)
 
@@ -130,7 +142,7 @@ async def main():
             d = os.path.basename(os.path.dirname(vp))
             if d.startswith("INFRAFAIL"):
                 continue
-            v = json.load(open(vp))
+            v = await asyncio.to_thread(_read_json, vp)
             A = {
                 r["trial_idx"]: list(r.get("tags", []))
                 for r in (v.get("trial_msg_tags") or [])
@@ -149,7 +161,7 @@ async def main():
         flush=True,
     )
 
-    async def arbitrate(v, A):
+    async def arbitrate(v):
         async with sem:
             sim = load_trial_sim_msgs(
                 Path(v.get("trial_dir") or "."),
@@ -162,15 +174,16 @@ async def main():
                 try:
                     return await arb.tag(msgs)
                 except Exception as e:
+                    log.debug("arbiter attempt %d failed", att + 1, exc_info=True)
                     if att == 2:
                         return {"_err": str(e)[:120]}
                     await asyncio.sleep(5)
 
-    arb_out = await asyncio.gather(*[arbitrate(v, A) for (_, v, A, _, _) in need])
+    arb_out = await asyncio.gather(*[arbitrate(v) for (_, v, _, _, _) in need])
     arb_by_vp = {need[i][0]: arb_out[i] for i in range(len(need))}
 
     errs = 0
-    for vp, d, v, A, Bd, disp in trials:
+    for vp, _d, v, _A, Bd, _disp in trials:
         C = arb_by_vp.get(vp) or {}
         if "_err" in C:
             errs += 1
@@ -191,7 +204,7 @@ async def main():
                     tags.add(lab)
             rows.append({**r, "tags": sorted(tags)})
         v[args.out_field] = rows
-        json.dump(v, open(vp, "w"), ensure_ascii=False, indent=2)
+        await asyncio.to_thread(_write_json, vp, v)
     print(
         f"wrote {args.out_field} to {len(trials)} verdicts (arbiter errors={errs})",
         flush=True,

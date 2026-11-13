@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import logging
 import os
@@ -66,20 +67,30 @@ def load_oracle_patch(task_dir: Path) -> str:
     if sess.exists():
         sys.path.insert(0, str(REPO_ROOT / "data-pipeline" / "src"))
         try:
-            from agent_session import AgentSession  # type: ignore
-
-            s = AgentSession.load(sess)
+            # Imported dynamically: data-pipeline/src is added to sys.path above
+            # and is not part of the type-checked tree.
+            agent_session = importlib.import_module("agent_session")
+            s = agent_session.AgentSession.load(sess)
             patch = s.grading_patch or ""
             if patch:
                 return patch
-        except Exception as e:
+        except ImportError as e:
             log.warning("agent_session load failed for %s: %s", task_dir.name, e)
+        except Exception as e:
+            log.warning(
+                "agent_session load failed for %s: %s",
+                task_dir.name,
+                e,
+                exc_info=True,
+            )
     rp = task_dir / "reference_patch.json"
     if rp.exists():
         try:
             return json.loads(rp.read_text()).get("patch", "") or ""
-        except Exception:
-            pass
+        except (OSError, ValueError, AttributeError):
+            log.debug(
+                "reference_patch.json unreadable for %s", task_dir.name, exc_info=True
+            )
     return ""
 
 
@@ -93,7 +104,7 @@ def load_tests_files(task_dir: Path) -> dict[str, bytes]:
         if f.is_file():
             try:
                 out[f.name] = f.read_bytes()
-            except Exception as e:
+            except OSError as e:
                 log.debug("skip tests/%s: %s", f.name, e)
     return out
 
@@ -130,7 +141,12 @@ def load_user_dialogue_fallback(task_dir: Path) -> str:
                     f'  (verbatim: "{(it.get("verbatim_excerpt") or "").strip()[:200]}")\n'
                 )
         except Exception as e:
-            log.warning("oracle_intents.json load failed for %s: %s", task_dir.name, e)
+            log.warning(
+                "oracle_intents.json load failed for %s: %s",
+                task_dir.name,
+                e,
+                exc_info=True,
+            )
 
     sess_path = task_dir / "oracle_session.jsonl"
     if sess_path.exists():
@@ -142,7 +158,8 @@ def load_user_dialogue_fallback(task_dir: Path) -> str:
                         continue
                     try:
                         d = json.loads(line)
-                    except Exception:
+                    except ValueError:
+                        log.debug("skip malformed session line %d", i, exc_info=True)
                         continue
                     msg = (d.get("user_message") or "").strip()
                     if msg:
@@ -153,7 +170,10 @@ def load_user_dialogue_fallback(task_dir: Path) -> str:
                 parts.append("\n\n".join(user_msgs))
         except Exception as e:
             log.warning(
-                "oracle_session.jsonl turn dump failed for %s: %s", task_dir.name, e
+                "oracle_session.jsonl turn dump failed for %s: %s",
+                task_dir.name,
+                e,
+                exc_info=True,
             )
 
     return "".join(parts)
@@ -263,6 +283,7 @@ async def generate_one(
             api_key=api_key,
         )
     except Exception as e:
+        log.debug("[%s] phase-1 sandbox failed", task_dir.name, exc_info=True)
         result["status"] = "sandbox_failed"
         result["error"] = str(e)[:500]
         return result

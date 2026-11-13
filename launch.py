@@ -72,7 +72,7 @@ def _run(cmd: list[str], execute: bool) -> int:
     _print_cmd(cmd)
     if not execute:
         return 0
-    return subprocess.run(cmd, cwd=REPO_ROOT).returncode
+    return subprocess.run(cmd, cwd=REPO_ROOT, check=False).returncode
 
 
 def stage_run(plan: dict, models: dict, env_type: str | None, execute: bool) -> int:

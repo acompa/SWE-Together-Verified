@@ -127,7 +127,6 @@ class UserEnabledTerminus2(Terminus2):
             latest_analysis=analysis,
             step_count=turn,
             is_completion_attempt=completing,
-            total_steps_so_far=turn,
         )
         if decision.has_message:
             self._sim_user.advance_original_index(1)
@@ -177,7 +176,7 @@ class UserEnabledTerminus2(Terminus2):
         chat,
         logging_dir: Path | None = None,
         original_instruction: str = "",
-    ) -> int:
+    ) -> None:
         if self._context is None:
             raise RuntimeError("Agent context is not set.")
         if self._session is None:
@@ -191,7 +190,7 @@ class UserEnabledTerminus2(Terminus2):
 
             if not await self._session.is_session_alive():
                 log.debug("Session ended at turn %d", turn)
-                return turn + 1
+                return
 
             # Context summarization (inherited from Terminus2)
             if original_instruction and self._enable_summarize:
@@ -326,7 +325,7 @@ class UserEnabledTerminus2(Terminus2):
                         "Task done. User sim stats: %s",
                         self._sim_user.get_stats(),
                     )
-                    return turn + 1
+                    return
 
                 # First completion signal — let the user sim weigh in
                 if self._check_on_completion:
@@ -361,8 +360,6 @@ class UserEnabledTerminus2(Terminus2):
                 continue
 
             prompt = observation
-
-        return self._n_episodes
 
     # ── chat injection ───────────────────────────────────────────────
 

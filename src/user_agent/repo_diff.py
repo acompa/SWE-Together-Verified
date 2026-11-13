@@ -235,7 +235,7 @@ async def tag_harbor_base(environment) -> None:
         )
         log.debug("harbor-base tagged in discovered git repos")
     except Exception as e:
-        log.debug("harbor-base tagging failed (best-effort): %s", e)
+        log.debug("harbor-base tagging failed (best-effort): %s", e, exc_info=True)
 
 
 async def capture_git_diff(environment, *, logs_dir: Path, turn: int) -> str:
@@ -264,7 +264,7 @@ async def capture_git_diff(environment, *, logs_dir: Path, turn: int) -> str:
             timeout_sec=90,
         )
     except Exception as e:
-        log.debug("git diff capture failed at turn %d: %s", turn, e)
+        log.debug("git diff capture failed at turn %d: %s", turn, e, exc_info=True)
         return ""
 
     if not result.stdout:

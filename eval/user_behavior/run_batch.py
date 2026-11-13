@@ -1,6 +1,6 @@
 """Batch intent-coverage judge runner.
 
-Reads a JSON plan file describing many trial × task pairs, runs the per-trial
+Reads a JSON plan file describing many trial x task pairs, runs the per-trial
 coverage judge in parallel via an asyncio.Semaphore-bounded pool, writes per-trial
 verdict files, and prints a summary at the end.
 
@@ -118,7 +118,9 @@ async def _run_one(job: dict, sem: asyncio.Semaphore, model: str) -> dict:
             }
         except Exception as exc:
             elapsed = time.monotonic() - t0
-            logger.warning("fail %s after %.1fs: %s", trial_dir.name, elapsed, exc)
+            logger.warning(
+                "fail %s after %.1fs: %s", trial_dir.name, elapsed, exc, exc_info=True
+            )
             return {**job, "status": "error", "error": f"{type(exc).__name__}: {exc}"}
 
 

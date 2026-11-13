@@ -56,8 +56,8 @@ def judge_timeout_for_task(task_name: str) -> int:
         m = re.search(r"build_timeout_sec\s*=\s*([0-9.]+)", text)
         if m and float(m.group(1)) >= 600:
             return JUDGE_TIMEOUT_SEC_HEAVY
-    except Exception:
-        pass
+    except (OSError, ValueError):
+        log.debug("could not read build_timeout_sec for %s", task_name, exc_info=True)
     return JUDGE_TIMEOUT_SEC
 
 
@@ -92,7 +92,7 @@ class JudgeInputs:
     # + log_parsers.py + swe_constants.py + test_manifest.yaml. Mounted into the
     # sandbox so the judge can run the canonical test.sh exactly as Harbor would,
     # not just read it.
-    tests_files: dict[str, bytes] = None  # type: ignore[assignment]
+    tests_files: dict[str, bytes] | None = None
     # Phase 1/2 split (see eval/correctness/prompts/judge_phase{1,2}_system.md):
     #   phase=1  → DECOMPOSE-ONLY (apply oracle.patch; produce canonical_goals.json)
     #   phase=2  → SCORE-ONLY (apply agent.patch + use frozen rubric from
@@ -674,15 +674,19 @@ if __name__ == "__main__":
 
         try:
             # codex needs root for apt-get install + npm -g; harmless for claude path.
-            judge_user = "root" if (judge_via_codex and codex_auth_blob) else None
-            result = await sb.commands.run(
+            judge_user: str | None = (
+                "root" if (judge_via_codex and codex_auth_blob) else None
+            )
+            # user=None is the SDK default (the sandbox's default user).
+            cmd_result = await sb.commands.run(
                 judge_cmd,
                 timeout=timeout_sec + 60,
                 cwd="/tmp",
-                **({"user": judge_user} if judge_user else {}),
+                user=judge_user,
             )
-            exit_code = result.exit_code
-            stdout, stderr = result.stdout, result.stderr
+            exit_code: int = cmd_result.exit_code
+            stdout: str = cmd_result.stdout
+            stderr: str = cmd_result.stderr
         except CommandExitException as e:
             exit_code = getattr(e, "exit_code", 1)
             stdout = getattr(e, "stdout", "") or ""
@@ -691,19 +695,12 @@ if __name__ == "__main__":
                 "judge exited non-zero (%s); attempting verdict read anyway", exit_code
             )
 
-        class _R:
-            pass
-
-        result = _R()
-        result.exit_code = exit_code
-        result.stdout = stdout
-        result.stderr = stderr
         log.info(
             "judge exit=%s stdout_len=%d stdout_tail=%r stderr_tail=%r",
-            result.exit_code,
-            len(result.stdout),
-            result.stdout[-400:],
-            (result.stderr or "")[-300:],
+            exit_code,
+            len(stdout),
+            stdout[-400:],
+            (stderr or "")[-300:],
         )
 
         # 4. Pull output file. Phase 1 writes canonical_goals.json; phase 2 +
@@ -716,20 +713,21 @@ if __name__ == "__main__":
             raw = await sb.files.read(f"{inputs_dir}/{output_filename}")
             verdict = json.loads(raw)
         except Exception as e:
+            log.debug("reading %s failed", output_filename, exc_info=True)
             verdict = {
                 "error": "verdict_read_failed",
                 "exception": str(e),
                 "expected_filename": output_filename,
-                "judge_exit_code": result.exit_code,
-                "judge_stdout_tail": result.stdout[-2000:],
-                "judge_stderr_tail": result.stderr[-2000:],
+                "judge_exit_code": exit_code,
+                "judge_stdout_tail": stdout[-2000:],
+                "judge_stderr_tail": stderr[-2000:],
             }
 
         return JudgeRunResult(
             verdict=verdict,
-            stdout=result.stdout,
-            stderr=result.stderr,
-            exit_code=result.exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            exit_code=exit_code,
             sandbox_id=sandbox_id,
             judge_model=judge_model_label,
         )
@@ -737,4 +735,4 @@ if __name__ == "__main__":
         try:
             await sb.kill()
         except Exception as e:
-            log.warning("sandbox kill failed for %s: %s", sandbox_id, e)
+            log.warning("sandbox kill failed for %s: %s", sandbox_id, e, exc_info=True)

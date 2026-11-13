@@ -116,7 +116,7 @@ async def extract_one(
         return empty
 
     user_msg_parts = ["## Oracle user turns (post instruction.md)\n"]
-    for i, t in enumerate(turns):
+    for t in turns:
         snippet = re.sub(r"\s+", " ", t["text"]).strip()
         # Don't truncate aggressively — long messages may carry many intents we
         # WANT the extractor to split. Cap at 3000 chars to bound token cost.
@@ -141,7 +141,7 @@ async def extract_one(
     # Validate structure
     intents = parsed.get("intents") or []
     if not isinstance(intents, list):
-        raise ValueError(f"intents field is not a list: {type(intents)}")
+        raise TypeError(f"intents field is not a list: {type(intents)}")
     # Normalize: ensure intent_id is sequential, fill in missing
     for i, it in enumerate(intents):
         it["intent_id"] = i

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 log = logging.getLogger(__name__)
 
@@ -50,41 +51,51 @@ class UserPersona:
 ACTIONS = [
     (
         "no-op",
-        "Let the agent keep working. DEFAULT — use when the agent is "
-        "doing routine work or making reasonable progress. Only step in "
-        "when it matters.",
+        (
+            "Let the agent keep working. DEFAULT — use when the agent is "
+            "doing routine work or making reasonable progress. Only step in "
+            "when it matters."
+        ),
         {},
     ),
     (
         "question",
-        "Ask about what the agent is doing or its results. "
-        "Examples: 'so what's dragging it down?', 'why didn't we assess them?', "
-        "'what are the scores now?'. Probes reasoning or requests status.",
+        (
+            "Ask about what the agent is doing or its results. "
+            "Examples: 'so what's dragging it down?', 'why didn't we assess them?', "
+            "'what are the scores now?'. Probes reasoning or requests status."
+        ),
         {"content": ("string", "The question — natural, can be blunt or curious.")},
     ),
     (
         "redirect",
-        "The agent went wrong, made a mistake, or is about to waste "
-        "effort. Correct its course. This includes cases where you'd stop the "
-        "agent mid-action to change direction. "
-        "Examples: 'wait, why didn't you launch one subagent for each one?', "
-        "'no, check if everything is valid', 'Wait you test run the GRPO script yet?', "
-        "'wait hold on sanity check, why so many errors?'. "
-        "Usually starts with 'wait'/'no'/'stop'/'hold on'.",
+        (
+            "The agent went wrong, made a mistake, or is about to waste "
+            "effort. Correct its course. This includes cases where you'd stop the "
+            "agent mid-action to change direction. "
+            "Examples: 'wait, why didn't you launch one subagent for each one?', "
+            "'no, check if everything is valid', 'Wait you test run the GRPO script yet?', "
+            "'wait hold on sanity check, why so many errors?'. "
+            "Usually starts with 'wait'/'no'/'stop'/'hold on'."
+        ),
         {"content": ("string", "Point out the problem and say what to do instead.")},
     ),
     (
         "new_requirement",
-        "Add scope, pivot, or move to next sub-task. "
-        "Examples: 'can you improve the deploying multiple agents stuff', "
-        "'let's also check if the lm_head warning is benign'. Iterative direction.",
+        (
+            "Add scope, pivot, or move to next sub-task. "
+            "Examples: 'can you improve the deploying multiple agents stuff', "
+            "'let's also check if the lm_head warning is benign'. Iterative direction."
+        ),
         {"content": ("string", "The new requirement — 1 sentence or a few bullets.")},
     ),
     (
         "check_external",
-        "Ask the agent to check a PR, issue, deployment, etc. "
-        "Examples: 'check the PR, we got 2 automated responses', "
-        "'Is this fixed? https://github.com/.../issues/124'.",
+        (
+            "Ask the agent to check a PR, issue, deployment, etc. "
+            "Examples: 'check the PR, we got 2 automated responses', "
+            "'Is this fixed? https://github.com/.../issues/124'."
+        ),
         {"content": ("string", "What to check. May include URLs or names.")},
     ),
 ]
@@ -130,7 +141,7 @@ class UserDecision:
     content: str = ""
     raw_response: str = ""
 
-    _NO_OP_MARKERS = {
+    _NO_OP_MARKERS: ClassVar[set[str]] = {
         "[silent — no-op]",
         "[no-op]",
         "[silent]",
@@ -166,12 +177,13 @@ class UserDecision:
 
         # Include reasoning if it's genuine model output (not internal markers)
         reasoning = self.raw_response.strip() if self.raw_response else ""
-        if reasoning and not any(
-            reasoning.startswith(p) for p in self._INTERNAL_PREFIXES
+        # Avoid duplicating content that's identical to the message
+        if (
+            reasoning
+            and not any(reasoning.startswith(p) for p in self._INTERNAL_PREFIXES)
+            and reasoning != self.content.strip()
         ):
-            # Avoid duplicating content that's identical to the message
-            if reasoning != self.content.strip():
-                parts.append(reasoning)
+            parts.append(reasoning)
 
         # Append the structured decision
         if self.has_message:
@@ -276,7 +288,6 @@ class UserAgent:
         latest_analysis: str | None,
         step_count: int,
         is_completion_attempt: bool,
-        total_steps_so_far: int = 0,
         elapsed_sec: float = 0.0,
         turn_duration_sec: float = 0.0,
         code_changes_diff: str = "",
@@ -309,7 +320,7 @@ class UserAgent:
         # litellm/Anthropic handlers extract it properly.  Passing system= as
         # a kwarg gets silently dropped by drop_params when it's not in the
         # provider's supported params list.
-        history_with_sys = [{"role": "system", "content": self._sys}] + self._messages
+        history_with_sys = [{"role": "system", "content": self._sys}, *self._messages]
 
         # Stash the EXACT prompt sent to the user-sim LLM this turn so the
         # wrapper can persist it (episode-N/user_sim_prompt.json). The runtime
@@ -317,8 +328,9 @@ class UserAgent:
         # visualizer, debugging) had to reconstruct it by replaying the parse.
         # `turn_content` is the final user message; `messages` is the full array.
         self.last_turn_content = turn_content
-        self.last_messages_sent = history_with_sys + [
-            {"role": "user", "content": turn_content}
+        self.last_messages_sent = [
+            *history_with_sys,
+            {"role": "user", "content": turn_content},
         ]
 
         try:
@@ -342,7 +354,7 @@ class UserAgent:
                 )
                 decision = self._extract_decision(resp)
         except Exception as exc:
-            log.warning("UserAgent call failed: %s", exc)
+            log.warning("UserAgent call failed: %s", exc, exc_info=True)
             decision = UserDecision(action="no-op", raw_response=f"error: {exc}")
 
         # Append this turn's user message + sim response to history for continuity.
@@ -421,7 +433,7 @@ class UserAgent:
             # making the "agent tried to finish but missed requirements" trigger
             # unjudgeable. Shown once on turn 1; history carries it forward.
             # A generous 16K safety cap (≈ p95 of instruction length) only
-            # guards the long tail — a handful of tasks run 80K–440K chars and
+            # guards the long tail — a handful of tasks run 80K-440K chars and
             # would otherwise blow up every cached turn.
             sections.append(f"\n## Task\n{task[:16000]}")
 

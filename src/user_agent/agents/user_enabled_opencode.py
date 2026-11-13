@@ -336,7 +336,7 @@ class UserEnabledOpenCode(BaseAgent):
             (self.logs_dir / "oauth_proxy.log").write_text(result.stdout or "(empty)")
             log.info("oauth_proxy.log saved (%d bytes)", len(result.stdout or ""))
         except Exception as e:
-            log.debug("failed to pull proxy log: %s", e)
+            log.debug("failed to pull proxy log: %s", e, exc_info=True)
 
     # ── session ID extraction ─────────────────────────────────────────
 
@@ -391,7 +391,7 @@ class UserEnabledOpenCode(BaseAgent):
                 # confirmed silently broken in opencode-ai@1.15.13 (`run --tools`
                 # is not a recognized flag; the CLI printed help + exit 1 →
                 # empty transcript counted as 0.0 reward on the 4 gated tasks
-                # × 4 opencode cohorts = 16 phantom failures observed in
+                # x 4 opencode cohorts = 16 phantom failures observed in
                 # canonical_lite70 r1, see analysis/V11_RELEASE_NOTES.md). The
                 # right plumbing is the opencode.json `permission.tools` block,
                 # which IS honored at runtime. That's added inside
@@ -449,13 +449,6 @@ class UserEnabledOpenCode(BaseAgent):
         has no approval UI, so legitimate reads of `/workspace/venv`, `/tmp`,
         `/proc`, etc. are auto-rejected.
         """
-        # `high` is Anthropic adaptive-thinking's documented default (per
-        # https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking).
-        # For agentic coding, the docs recommend high: "Claude always thinks.
-        # Provides deep reasoning on complex tasks." Medium "may skip thinking
-        # for very simple queries", which on a 13-turn agentic trial means the
-        # model skips reasoning on most tool-result observations.
-        effort = self._reasoning_effort or "high"
         # Reasoning engages via per-model variants, not provider-factory options.
         # opencode v1.15.13 resolves the effort by looking up
         # `model.variants[<flag-value>]` (session/llm/request.ts:78-81); the
@@ -768,7 +761,7 @@ class UserEnabledOpenCode(BaseAgent):
         try:
             (self.logs_dir / f"opencode.txt.turn-{turn}").write_text(stdout)
         except Exception as e:
-            log.debug("opencode turn-%d archive failed: %s", turn, e)
+            log.debug("opencode turn-%d archive failed: %s", turn, e, exc_info=True)
 
     async def _recover_opencode_log_after_cap(self, environment, turn: int) -> bool:
         """Recover OpenCode's live JSON stream after exec_with_budget kills a turn."""
@@ -787,7 +780,7 @@ class UserEnabledOpenCode(BaseAgent):
                 )
                 return True
         except Exception as e:
-            log.warning("Failed to recover opencode.txt post-cap: %s", e)
+            log.warning("Failed to recover opencode.txt post-cap: %s", e, exc_info=True)
         return False
 
     # ── user simulation ───────────────────────────────────────────────
@@ -814,7 +807,6 @@ class UserEnabledOpenCode(BaseAgent):
             latest_analysis=None,
             step_count=turn,
             is_completion_attempt=completing,
-            total_steps_so_far=turn,
             elapsed_sec=elapsed_sec,
             turn_duration_sec=turn_duration_sec,
             code_changes_diff=self._last_turn_diff,
@@ -979,7 +971,7 @@ class UserEnabledOpenCode(BaseAgent):
             try:
                 self._inner.populate_context_post_run(context)
             except Exception as e:
-                log.warning("Failed to populate context post-run: %s", e)
+                log.warning("Failed to populate context post-run: %s", e, exc_info=True)
             return
         log.info("OpenCode session ID: %s", session_id)
 
@@ -1089,7 +1081,7 @@ class UserEnabledOpenCode(BaseAgent):
         try:
             await self._capture_git_diff(environment, turn=999)
         except Exception as e:
-            log.debug("end-of-run patch capture failed: %s", e)
+            log.debug("end-of-run patch capture failed: %s", e, exc_info=True)
 
         # Pull OAuth proxy log back from sandbox for offline debug
         await self._flush_proxy_log()
@@ -1100,4 +1092,4 @@ class UserEnabledOpenCode(BaseAgent):
         try:
             self._inner.populate_context_post_run(context)
         except Exception as e:
-            log.warning("Failed to populate context post-run: %s", e)
+            log.warning("Failed to populate context post-run: %s", e, exc_info=True)

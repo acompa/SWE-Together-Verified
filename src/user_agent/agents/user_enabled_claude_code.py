@@ -534,7 +534,7 @@ server.serve_forever()
             )
             log.debug("harbor-base tagged in discovered git repos")
         except Exception as e:
-            log.debug("harbor-base tagging failed (best-effort): %s", e)
+            log.debug("harbor-base tagging failed (best-effort): %s", e, exc_info=True)
 
     # ── session ID extraction ────────────────────────────────────────
 
@@ -791,7 +791,6 @@ server.serve_forever()
             latest_analysis=None,
             step_count=turn,
             is_completion_attempt=completing,
-            total_steps_so_far=turn,
             elapsed_sec=elapsed_sec,
             turn_duration_sec=turn_duration_sec,
             code_changes_diff=self._last_turn_diff,
@@ -840,7 +839,7 @@ server.serve_forever()
                 timeout_sec=90,
             )
         except Exception as e:
-            log.debug("git diff capture failed at turn %d: %s", turn, e)
+            log.debug("git diff capture failed at turn %d: %s", turn, e, exc_info=True)
             return
 
         if not result.stdout:
@@ -1100,10 +1099,10 @@ server.serve_forever()
         try:
             await self._capture_git_diff(environment, turn=999)
         except Exception as e:
-            log.debug("end-of-run patch capture failed: %s", e)
+            log.debug("end-of-run patch capture failed: %s", e, exc_info=True)
 
         # Post-run: build trajectory from session logs
         try:
             self._inner.populate_context_post_run(context)
         except Exception as e:
-            log.warning("Failed to populate context post-run: %s", e)
+            log.warning("Failed to populate context post-run: %s", e, exc_info=True)

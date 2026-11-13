@@ -455,7 +455,6 @@ class UserEnabledCodex(BaseAgent):
             latest_analysis=None,
             step_count=turn,
             is_completion_attempt=completing,
-            total_steps_so_far=turn,
             elapsed_sec=elapsed_sec,
             turn_duration_sec=turn_duration_sec,
             code_changes_diff=self._last_turn_diff,
@@ -489,7 +488,9 @@ class UserEnabledCodex(BaseAgent):
                 final_patch.read_text() if final_patch.exists() else ""
             )
         except Exception as e:
-            log.debug("failed to read cumulative diff at turn %d: %s", turn, e)
+            log.debug(
+                "failed to read cumulative diff at turn %d: %s", turn, e, exc_info=True
+            )
             self._last_cumulative_diff = ""
 
     def _log_user_decision(
@@ -544,7 +545,7 @@ class UserEnabledCodex(BaseAgent):
         # We mirror the old setup+exec shape so the post-processing below
         # (OpenRouter model rename, host_auth_overlay injection) still works.
         commands = self._build_turn0_commands(instruction)
-        if self._is_openrouter():
+        if self.model_name and self._is_openrouter():
             full_model = self.model_name.split("/", 1)[1]  # e.g. "openai/gpt-5.5"
             bare_model = full_model.split("/")[-1]  # e.g. "gpt-5.5"
             for cmd in commands:
@@ -574,6 +575,7 @@ class UserEnabledCodex(BaseAgent):
                     "CODEX_USE_HOST_AUTH=1 but cannot read %s: %s — skipping",
                     host_auth_path,
                     e,
+                    exc_info=True,
                 )
             else:
                 # Use a delimiter unlikely to appear in JWTs (base64url ⊂ [A-Za-z0-9_-])
@@ -778,10 +780,10 @@ class UserEnabledCodex(BaseAgent):
         try:
             await self._capture_git_diff(environment, turn=999)
         except Exception as e:
-            log.debug("end-of-run patch capture failed: %s", e)
+            log.debug("end-of-run patch capture failed: %s", e, exc_info=True)
 
         # Post-run: build trajectory
         try:
             self._inner.populate_context_post_run(context)
         except Exception as e:
-            log.warning("Failed to populate context post-run: %s", e)
+            log.warning("Failed to populate context post-run: %s", e, exc_info=True)

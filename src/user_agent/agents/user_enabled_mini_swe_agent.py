@@ -296,7 +296,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
             log.warning(
                 "oauth_proxy start failed: rc=%s\n%s",
                 result.return_code,
-                (result.stderr or result.stdout)[-2000:],
+                (result.stderr or result.stdout or "")[-2000:],
             )
         else:
             log.info("oauth_proxy launched in sandbox on 127.0.0.1:4220")
@@ -326,7 +326,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
                 len(result.stdout or ""),
             )
         except Exception as e:
-            log.debug("failed to pull proxy log: %s", e)
+            log.debug("failed to pull proxy log: %s", e, exc_info=True)
 
     # ── tool-call extraction (from mini-swe-agent trajectory JSON) ────
 
@@ -642,7 +642,6 @@ class UserEnabledMiniSweAgent(BaseAgent):
             latest_analysis=None,
             step_count=turn,
             is_completion_attempt=completing,
-            total_steps_so_far=turn,
             elapsed_sec=elapsed_sec,
             turn_duration_sec=turn_duration_sec,
             code_changes_diff=self._last_turn_diff,
@@ -699,7 +698,9 @@ class UserEnabledMiniSweAgent(BaseAgent):
                 final_patch.read_text() if final_patch.exists() else ""
             )
         except Exception as e:
-            log.debug("failed to read cumulative diff at turn %d: %s", turn, e)
+            log.debug(
+                "failed to read cumulative diff at turn %d: %s", turn, e, exc_info=True
+            )
             self._last_cumulative_diff = ""
 
     async def _extract_and_append_tool_history(self, environment, turn: int) -> None:
@@ -723,7 +724,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
             # Common in the wild: file doesn't exist yet (mini-swe-agent
             # crashed at config-load before writing trajectory). Don't fail
             # the whole turn over it — just record an empty tool log.
-            log.debug("trajectory pull failed at turn=%d: %s", turn, e)
+            log.debug("trajectory pull failed at turn=%d: %s", turn, e, exc_info=True)
             self._tool_history.append("(trajectory not yet written by mini-swe-agent)")
             return
         if not archive.exists() or archive.stat().st_size == 0:
@@ -879,7 +880,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
         try:
             await self._capture_git_diff(environment, turn=999)
         except Exception as e:
-            log.debug("end-of-run patch capture failed: %s", e)
+            log.debug("end-of-run patch capture failed: %s", e, exc_info=True)
 
         # Pull oauth_proxy log back if it was launched
         await self._flush_proxy_log()
@@ -888,4 +889,4 @@ class UserEnabledMiniSweAgent(BaseAgent):
         try:
             self._inner.populate_context_post_run(context)
         except Exception as e:
-            log.warning("Failed to populate context post-run: %s", e)
+            log.warning("Failed to populate context post-run: %s", e, exc_info=True)

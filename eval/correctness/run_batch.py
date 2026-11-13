@@ -12,7 +12,7 @@ This is the agentic judge for `eval/eval_design.md` Step 1. Two phases:
   **Phase 2** — per-trial scoring — runs **once per trial**:
       reads the frozen rubric, marks each goal `met: true/false` against the
       agent's patch, and writes `judge_verdict.json` with
-      `judge_score = sum(weight × met)` mechanically derived.
+      `judge_score = sum(weight x met)` mechanically derived.
 
 This runner reads a plan file describing many (trial, task, out_name) jobs.
 At startup it runs Phase 1 for any unique task lacking a rubric, then Phase 2
@@ -67,8 +67,8 @@ def _load_tests_files(task_dir: Path) -> dict[str, bytes]:
         if f.is_file():
             try:
                 out[f.name] = f.read_bytes()
-            except Exception:
-                pass
+            except OSError:
+                log.debug("skip tests/%s", f.name, exc_info=True)
     return out
 
 
@@ -212,7 +212,12 @@ async def _phase2_one(
         except Exception as e:
             result["status"] = "sandbox_failed"
             result["error"] = str(e)[:500]
-            log.warning("sandbox_failed %s: %s", trial_dir.name, result["error"])
+            log.warning(
+                "sandbox_failed %s: %s",
+                trial_dir.name,
+                result["error"],
+                exc_info=True,
+            )
             return result
         elapsed = round(time.time() - t0, 1)
 
@@ -221,7 +226,7 @@ async def _phase2_one(
         if isinstance(sb.verdict, dict)
         else {"error": "non-dict verdict"}
     )
-    # Mechanical score re-derivation from frozen rubric weights × met flags.
+    # Mechanical score re-derivation from frozen rubric weights x met flags.
     if "goal_results" in verdict:
         score, bucket = _derive_judge_score(rubric, verdict["goal_results"])
         verdict["judge_reported_score"] = verdict.get("judge_score")

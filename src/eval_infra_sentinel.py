@@ -23,10 +23,13 @@ point.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 SIDECAR_NAME = "trial_infra.json"
 SIDECAR_VERSION = 1
@@ -52,7 +55,7 @@ PARSE_FAILURE_THRESHOLD = 2
 # opencode, mini-swe-agent). Exactly one of these is the real transcript for
 # a given trial; a present-but-empty one means the harness launched but the
 # agent produced nothing (e.g. the opencode-gpt launch-hang: 0-byte
-# opencode.txt, 9 tasks × 3 reps in the lite70 cohort).
+# opencode.txt, 9 tasks x 3 reps in the lite70 cohort).
 AGENT_TRANSCRIPT_NAMES = ("claude-code.txt", "opencode.txt", "mini-swe-agent.txt")
 
 
@@ -215,8 +218,10 @@ def _stream_signals_opencode(opencode_path: Path) -> TrialSignals:
                 # "quota exceeded"/provider_unavailable, 429, 5xx). These never
                 # carry a step_finish, so they'd otherwise be invisible.
                 sig.backend_error_turns += 1
-                err = obj.get("error") if isinstance(obj.get("error"), dict) else {}
-                data = err.get("data") if isinstance(err.get("data"), dict) else {}
+                raw_err = obj.get("error")
+                err = raw_err if isinstance(raw_err, dict) else {}
+                raw_data = err.get("data")
+                data = raw_data if isinstance(raw_data, dict) else {}
                 msg = data.get("message") or err.get("message") or err.get("name") or ""
                 if isinstance(msg, str) and msg:
                     sig.provider_error_texts.append(msg[:500])
@@ -386,7 +391,7 @@ def _detect_parse_failure_corruption(
     return (
         True,
         (
-            f"CC fabricated 'Failed to parse JSON' responses {hits}× "
+            f"CC fabricated 'Failed to parse JSON' responses {hits}\u00d7 "
             f"(rate-limit / streaming corruption — see CLAUDE.md)"
         ),
         {"hit_count": hits, "api_retry_count": sig.api_retry_count},
@@ -667,7 +672,7 @@ def _read_text(path: Path, limit: int | None = None) -> str:
         return ""
     try:
         txt = path.read_text(errors="ignore")
-    except Exception:
+    except OSError:
         return ""
     if limit is not None:
         return txt[:limit]
@@ -690,7 +695,7 @@ def _trial_text(trial: Path, limit_per_file: int = 200_000) -> str:
 def _result_exception_type(trial: Path) -> str:
     try:
         data = json.loads((trial / "result.json").read_text(errors="ignore"))
-    except Exception:
+    except (OSError, ValueError):
         return ""
     exc = data.get("exception_info")
     if not isinstance(exc, dict):
@@ -760,10 +765,12 @@ def detect_B1_mini_badrequest(trial: Path) -> int:
     for tj in trial.glob("agent/mini-swe-agent.trajectory.turn-*.json"):
         try:
             j = json.loads(tj.read_text(errors="ignore"))
-            if j.get("info", {}).get("exit_status") == "BadRequestError":
-                n += 1
-        except Exception:
-            pass
+        except (OSError, ValueError):
+            logger.debug("Skipping unreadable trajectory %s", tj, exc_info=True)
+            continue
+        info = j.get("info", {}) if isinstance(j, dict) else None
+        if isinstance(info, dict) and info.get("exit_status") == "BadRequestError":
+            n += 1
     return n
 
 
@@ -790,9 +797,10 @@ def detect_B4_per_exec_cap(trial: Path) -> bool:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         return bool(res.stdout.strip())
-    except Exception:
+    except (OSError, _subprocess.SubprocessError):
         return False
 
 
@@ -939,7 +947,7 @@ def classify_rerun_worthiness(trial: Path) -> dict:
             if fn(trial):
                 codes.add(code)
         except Exception:
-            pass
+            logger.debug("Detector %s failed on %s", code, trial, exc_info=True)
     reward_path = trial / "verifier" / "reward.txt"
     patch_path = trial / "agent" / "final.patch"
     has_reward = reward_path.exists()
