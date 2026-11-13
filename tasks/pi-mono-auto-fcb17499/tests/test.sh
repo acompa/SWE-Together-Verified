@@ -85,176 +85,102 @@ fi
 echo "P2P pass."
 
 ############################################################
-# F2P GATE 1 (weight 0.70): The actual bug fix.
-# After settings UI closes, the showSelector done() closure
-# (which restores focus to the editor) must call requestRender.
-# On the unmodified buggy base this closure does NOT call
-# requestRender — that's the bug. The fix adds it.
+# MLE-84 (group C): gates rewritten to what the user asked for.
+# The user's fix (turn 9): "expose a setter/getter on editor, which will
+# invalidate it and force a re-render via tui.requestRender". The old gates
+# required requestRender inside showSelector's done() and `paddingX?:` in
+# editor-component.ts, which neither the session nor upstream (fe52ff00 /
+# 5c938e08) did, so the true upstream end state scored 0.
 #
-# We detect this behaviorally by extracting the showSelector
-# function body and checking that within the `done = () => {...}`
-# arrow function (the one that calls setFocus(this.editor)),
-# requestRender is invoked.
+# Behavioural check: build a real Editor on a VirtualTerminal-backed TUI with
+# a requestRender spy, find the padding setter by name (/^set\w*padding/i, or
+# a `padding` accessor), call it with 2, and observe:
+#   F2P 1 (0.60): the setter triggers tui.requestRender AND render() output
+#                 changes (the padding is actually applied).
+#   F2P 2 (0.20): a padding getter returns the new value.
+#   F2P 3 (0.20): coding-agent wires the setter (the settings change calls
+#                 it on the live editor).
+# Runs under `node --import tsx` (same runner as the P2P editor suite).
 ############################################################
-echo "=== F2P 1: showSelector done() calls requestRender ==="
-G1=0
-cat > /tmp/g1.mjs << 'JSEOF'
-import { readFileSync } from "fs";
-const src = readFileSync(process.argv[2], "utf8");
-
-// Find the showSelector method
-const methodIdx = src.indexOf("showSelector(");
-if (methodIdx < 0) { console.log("NO_SHOWSELECTOR"); process.exit(1); }
-
-// Find first `done = () => {` (or similar) after showSelector
-const after = src.slice(methodIdx);
-// Match arrow function body assigned to `done`
-const m = after.match(/done\s*=\s*\(\s*\)\s*=>\s*\{/);
-if (!m) { console.log("NO_DONE_CLOSURE"); process.exit(1); }
-const startBody = after.indexOf(m[0]) + m[0].length;
-// Walk braces to find matching close
-let depth = 1, i = startBody;
-while (i < after.length && depth > 0) {
-  const ch = after[i];
-  if (ch === "{") depth++;
-  else if (ch === "}") depth--;
-  i++;
-  if (depth === 0) break;
-}
-const body = after.slice(startBody, i - 1);
-
-// Verify this closure (a) restores focus to the editor, and
-// (b) calls requestRender.
-const restoresFocus = /setFocus\s*\(\s*this\.editor/.test(body);
-const callsRender = /requestRender\s*\(/.test(body);
-
-console.log(JSON.stringify({ restoresFocus, callsRender, bodyLen: body.length }));
-process.exit(restoresFocus && callsRender ? 0 : 1);
-JSEOF
-G1_OUT=$(node /tmp/g1.mjs "$INTERACTIVE_FILE" 2>&1)
-echo "$G1_OUT"
-if echo "$G1_OUT" | grep -q '"restoresFocus":true' && echo "$G1_OUT" | grep -q '"callsRender":true'; then
-  echo "F2P 1 PASS"
-  G1=70
+echo "=== F2P 1/2: Editor padding setter re-renders (behavioural) ==="
+G1=0; G2=0; G3=0
+cat > /tmp/padcheck.mts << 'TSEOF'
+const REPO = process.argv[2];
+const { Editor } = await import(`${REPO}/packages/tui/src/components/editor.ts`);
+const { TUI } = await import(`${REPO}/packages/tui/src/tui.ts`);
+const { defaultEditorTheme } = await import(`${REPO}/packages/tui/test/test-themes.ts`);
+const { VirtualTerminal } = await import(`${REPO}/packages/tui/test/virtual-terminal.ts`);
+const tui: any = new TUI(new VirtualTerminal(80, 24));
+let renders = 0;
+tui.requestRender = () => { renders++; };
+const ed: any = new Editor(tui, defaultEditorTheme);
+if (typeof ed.setText === "function") ed.setText("hello world");
+const names: string[] = [];
+for (let p = Object.getPrototypeOf(ed); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) names.push(...Object.getOwnPropertyNames(p));
+const setter = names.find((n) => /^set\w*padding/i.test(n) && typeof ed[n] === "function");
+const getter = names.find((n) => /^get\w*padding/i.test(n) && typeof ed[n] === "function");
+let accessor: string | undefined;
+for (let p = Object.getPrototypeOf(ed); p && p !== Object.prototype && !accessor; p = Object.getPrototypeOf(p))
+  for (const n of Object.getOwnPropertyNames(p)) { const d = Object.getOwnPropertyDescriptor(p, n); if (/padding/i.test(n) && d?.set) { accessor = n; break; } }
+const out: any = { setter, getter, accessor, setterRenders: false, renderChanged: false, getterOk: false };
+const before = ed.render(40).join("\n");
+const r0 = renders;
+try {
+  if (setter) ed[setter](2); else if (accessor) ed[accessor] = 2;
+  if (setter || accessor) {
+    out.setterRenders = renders > r0;
+    out.renderChanged = ed.render(40).join("\n") !== before;
+    out.getterOk = getter ? ed[getter]() === 2 : accessor ? ed[accessor] === 2 : false;
+  }
+} catch (e) { out.error = String(e); }
+console.log("PADDING_RESULT " + JSON.stringify(out));
+TSEOF
+PAD_OUT=$(cd "$REPO" && timeout 120 node --import tsx /tmp/padcheck.mts "$REPO" 2>&1)
+PAD_LINE=$(echo "$PAD_OUT" | grep '^PADDING_RESULT ' | tail -1)
+echo "${PAD_LINE:-$(echo "$PAD_OUT" | tail -5)}"
+if echo "$PAD_LINE" | grep -q '"setterRenders":true' && echo "$PAD_LINE" | grep -q '"renderChanged":true'; then
+  echo "F2P 1 PASS"; G1=60
 else
   echo "F2P 1 FAIL"
 fi
-
-############################################################
-# F2P GATE 2 (weight 0.30): Behavioral — when the
-# onEditorPaddingXChange callback path completes (i.e. the
-# settings UI is closed and done() runs), a render must be
-# requested. We simulate this behaviorally without the full
-# TUI: invoke showSelector with a fake `create` that yields
-# the done callback, call done(), and assert that
-# ui.requestRender was called at least once *after* the
-# focus restoration.
-#
-# On the buggy base, done() only calls setFocus and does NOT
-# trigger a render → the editor remains visually stale (this
-# is the user-reported symptom). The fix triggers render.
-############################################################
-echo "=== F2P 2: behavioral simulation of done() ==="
-G2=0
-cat > /tmp/g2.ts << 'TSEOF'
-import { readFileSync } from "fs";
-
-const src = readFileSync("INTERACTIVE_PATH", "utf8");
-
-// Extract the showSelector method body and synthesize a tiny
-// runnable function that mirrors its `done` closure.
-const idx = src.indexOf("showSelector(");
-if (idx < 0) { console.log("NO_METHOD"); process.exit(2); }
-const after = src.slice(idx);
-const m = after.match(/done\s*=\s*\(\s*\)\s*=>\s*\{/);
-if (!m) { console.log("NO_DONE"); process.exit(2); }
-const startBody = after.indexOf(m[0]) + m[0].length;
-let depth = 1, i = startBody;
-while (i < after.length && depth > 0) {
-  const ch = after[i];
-  if (ch === "{") depth++;
-  else if (ch === "}") depth--;
-  i++;
-  if (depth === 0) break;
-}
-const body = after.slice(startBody, i - 1);
-
-// Build a fake `this` and execute the body.
-const calls: string[] = [];
-const fakeEditor = { __tag: "editor" };
-const fakeContainer = {
-  clear: () => calls.push("clear"),
-  addChild: (c: any) => calls.push("addChild:" + (c?.__tag ?? "?")),
-};
-const fakeUi = {
-  setFocus: (c: any) => calls.push("setFocus:" + (c?.__tag ?? "?")),
-  requestRender: () => calls.push("requestRender"),
-  hideOverlay: () => calls.push("hideOverlay"),
-};
-const self: any = {
-  editor: fakeEditor,
-  editorContainer: fakeContainer,
-  ui: fakeUi,
-};
-
-try {
-  // Strip TS type assertions like `as Component` so plain JS eval works.
-  const jsBody = body.replace(/\s+as\s+[A-Za-z_][A-Za-z0-9_]*/g, "");
-  const fn = new Function("self", `with (self) { ${jsBody} }`);
-  fn(self);
-} catch (e) {
-  console.log("EXEC_FAIL:" + String(e));
-  process.exit(3);
-}
-
-const focusIdx = calls.findIndex((c) => c.startsWith("setFocus:editor"));
-const renderAfterFocus = focusIdx >= 0 && calls.slice(focusIdx).includes("requestRender");
-const hasRender = calls.includes("requestRender");
-const restoredEditor = calls.includes("addChild:editor");
-
-console.log(JSON.stringify({ calls, restoredEditor, hasRender, renderAfterFocus }));
-process.exit(restoredEditor && hasRender ? 0 : 1);
-TSEOF
-sed -i "s|INTERACTIVE_PATH|$INTERACTIVE_FILE|" /tmp/g2.ts
-G2_OUT=$("$BUN" run /tmp/g2.ts 2>&1)
-echo "$G2_OUT"
-if echo "$G2_OUT" | grep -q '"restoredEditor":true' && echo "$G2_OUT" | grep -q '"hasRender":true'; then
-  echo "F2P 2 PASS"
-  G2=30
+if echo "$PAD_LINE" | grep -q '"getterOk":true'; then
+  echo "F2P 2 PASS"; G2=20
 else
   echo "F2P 2 FAIL"
 fi
 
-TOTAL=$((G1 + G2))
+echo "=== F2P 3: coding-agent calls the padding setter ==="
+SETTER_NAME=$(echo "$PAD_LINE" | sed -n 's/.*"setter":"\([A-Za-z0-9_]*\)".*/\1/p')
+ACCESSOR_NAME=$(echo "$PAD_LINE" | sed -n 's/.*"accessor":"\([A-Za-z0-9_]*\)".*/\1/p')
+if [ -n "$SETTER_NAME" ]; then
+  WIRE_RE="\\.${SETTER_NAME}\\s*\\("
+elif [ -n "$ACCESSOR_NAME" ]; then
+  WIRE_RE="\\.${ACCESSOR_NAME}\\s*="
+else
+  WIRE_RE=""
+fi
+if [ -n "$WIRE_RE" ] && grep -rqE "$WIRE_RE" "$REPO/packages/coding-agent/src" 2>/dev/null; then
+  echo "F2P 3 PASS"; G3=20
+else
+  echo "F2P 3 FAIL"
+fi
+
+TOTAL=$((G1 + G2 + G3))
 REWARD=$(awk -v t=$TOTAL 'BEGIN { printf "%.4f", t/100 }')
 echo "Total: $TOTAL/100 → reward=$REWARD"
 echo "$REWARD" > "$REWARD_FILE"
 
-# ---- inner-claude upstream gates ----
+# ---- gates ----
 GATES_FILE="/logs/verifier/gates.json"
 mkdir -p /logs/verifier
 > "$GATES_FILE"
-
-# F2P gate: editor-component.ts uses paddingX?: number property syntax
-echo "=== Upstream F2P: interface property check ==="
-if grep -q 'paddingX?: number' packages/tui/src/editor-component.ts 2>/dev/null; then
-  echo '{"id": "f2p_upstream_interface_property", "passed": true, "detail": "paddingX?: number found in editor-component.ts"}' >> "$GATES_FILE"
-  echo "PASS"
-else
-  echo '{"id": "f2p_upstream_interface_property", "passed": false, "detail": "paddingX?: number NOT found in editor-component.ts"}' >> "$GATES_FILE"
-  echo "FAIL"
-fi
-
-# F2P gate: showSelector done() closure calls requestRender
-echo "=== Upstream F2P: requestRender in done closure ==="
-if awk '/private showSelector\(/,/const \{ component/' packages/coding-agent/src/modes/interactive/interactive-mode.ts | grep -q 'requestRender'; then
-  echo '{"id": "f2p_upstream_requestrender_done", "passed": true, "detail": "requestRender found in showSelector done closure"}' >> "$GATES_FILE"
-  echo "PASS"
-else
-  echo '{"id": "f2p_upstream_requestrender_done", "passed": false, "detail": "requestRender NOT found in showSelector done closure"}' >> "$GATES_FILE"
-  echo "FAIL"
-fi
-
+emit() { printf '{"id": "%s", "passed": %s, "detail": "%s"}\n' "$1" "$2" "$3" >> "$GATES_FILE"; }
+[ "$G1" -gt 0 ] && emit f2p_editor_padding_setter_rerenders true "padding setter calls tui.requestRender and changes render output" \
+                || emit f2p_editor_padding_setter_rerenders false "no padding setter that re-renders"
+[ "$G2" -gt 0 ] && emit f2p_editor_padding_getter true "padding getter returns the set value" \
+                || emit f2p_editor_padding_getter false "no padding getter returning the set value"
+[ "$G3" -gt 0 ] && emit f2p_coding_agent_calls_padding_setter true "coding-agent calls the editor padding setter" \
+                || emit f2p_coding_agent_calls_padding_setter false "coding-agent does not call the editor padding setter"
 # P2P gate: TUI editor test suite
 echo "=== Upstream P2P: editor test suite ==="
 EDITOR_TEST_OUT=$(cd "$REPO" && node --test --import tsx packages/tui/test/editor.test.ts 2>&1)
@@ -272,10 +198,10 @@ fi
 # Upstream reward adjustment
 python3 - <<'PYEOF'
 import json, os, sys
-WEIGHTS = {
-    "f2p_upstream_interface_property": 0.2,
-    "f2p_upstream_requestrender_done": 0.2
-}
+# MLE-84 (group C): the two upstream greps (requestRender in showSelector
+# done(), paddingX?: in editor-component.ts) are removed; see the F2P gates
+# above. The legacy reward is the whole score.
+WEIGHTS = {}
 P2P_REGRESSION = ["p2p_upstream_editor_tests"]
 verdicts = {}
 try:

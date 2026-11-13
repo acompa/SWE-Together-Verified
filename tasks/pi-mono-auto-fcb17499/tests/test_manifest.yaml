@@ -4,23 +4,27 @@ turns:
   user_message: legacy
   deliverable: see instruction.md
 gates:
-- id: f2p_upstream_interface_property
+- id: f2p_editor_padding_setter_rerenders
   kind: F2P
   turn: null
-  label: EditorComponent uses paddingX property syntax
-  command: 'cd /workspace/pi-mono && grep -q ''paddingX?: number'' packages/tui/src/editor-component.ts'
-  weight: 0.5
-  description: 'Checks editor-component.ts uses paddingX?: number property instead
-    of setPaddingX?() method'
-- id: f2p_upstream_requestrender_done
+  label: Editor padding setter calls tui.requestRender and applies the padding
+  command: 'see tests/test.sh F2P 1 (behavioural: real Editor + VirtualTerminal TUI with a requestRender spy)'
+  weight: 0.6
+  description: The user asked for a setter on Editor that invalidates it and forces a re-render via tui.requestRender
+- id: f2p_editor_padding_getter
   kind: F2P
   turn: null
-  label: showSelector done closure calls requestRender
-  command: cd /workspace/pi-mono && awk '/private showSelector\(/,/const \{ component/'
-    packages/coding-agent/src/modes/interactive/interactive-mode.ts | grep -q 'requestRender'
-  weight: 0.5
-  description: Checks the done() closure in showSelector calls requestRender() to
-    fix stale editor render
+  label: Editor padding getter returns the set value
+  command: 'see tests/test.sh F2P 2'
+  weight: 0.2
+  description: The user asked for a setter/getter pair on Editor
+- id: f2p_coding_agent_calls_padding_setter
+  kind: F2P
+  turn: null
+  label: coding-agent calls the editor padding setter
+  command: 'see tests/test.sh F2P 3 (grep for a call to the discovered setter under packages/coding-agent/src)'
+  weight: 0.2
+  description: The settings change is applied to the live editor through the setter
 - id: p2p_upstream_editor_tests
   kind: P2P_REGRESSION
   turn: null
