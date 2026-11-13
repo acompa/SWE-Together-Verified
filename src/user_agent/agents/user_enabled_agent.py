@@ -8,11 +8,11 @@ so the action agent sees them exactly as it would see real human input.
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from harbor.agents.terminus_2.terminus_2 import Terminus2
+from harbor.agents.terminus_2.terminus_2 import Terminus2, Command
 from harbor.llms.lite_llm import LiteLLM
 
 from ..repo_config import discover_repo_config_files
@@ -113,20 +113,18 @@ class UserEnabledTerminus2(Terminus2):
     # ── simulated user call ──────────────────────────────────────────
 
     async def _consult_user(
-        self,
-        observation: str,
-        analysis: str | None,
-        turn: int,
-        completing: bool,
+        self, observation: str, analysis: str | None,
+        turn: int, completing: bool,
         logging_dir: Path | None = None,
     ) -> UserDecision:
         decision = await self._sim_user.process(
             task_description=self._task_instruction,
             recent_trajectory=self._snapshot_trajectory(),
-            latest_observation=observation[: self._ctx_budget],
+            latest_observation=observation[:self._ctx_budget],
             latest_analysis=analysis,
             step_count=turn,
             is_completion_attempt=completing,
+            total_steps_so_far=turn,
         )
         if decision.has_message:
             self._sim_user.advance_original_index(1)
@@ -138,11 +136,8 @@ class UserEnabledTerminus2(Terminus2):
         return decision
 
     def _log_user_decision(
-        self,
-        logging_dir: Path | None,
-        turn: int,
-        decision: UserDecision,
-        completing: bool,
+        self, logging_dir: Path | None, turn: int,
+        decision: UserDecision, completing: bool,
     ):
         """Write user_decision.json into the episode directory."""
         if logging_dir is None:
@@ -150,18 +145,15 @@ class UserEnabledTerminus2(Terminus2):
         episode_dir = logging_dir / f"episode-{turn}"
         episode_dir.mkdir(parents=True, exist_ok=True)
         record = {
-            "timestamp": datetime.now(UTC).isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "turn": turn,
             "is_completion_attempt": completing,
             "action": decision.action,
             "has_message": decision.has_message,
             "content": decision.content,
-            "raw_response": decision.raw_response[:500]
-            if decision.raw_response
-            else "",
+            "raw_response": decision.raw_response[:500] if decision.raw_response else "",
             "cursor": self._sim_user._cursor,
-            "ground_truth_remaining": len(self._sim_user._ground_truth)
-            - self._sim_user._cursor,
+            "ground_truth_remaining": len(self._sim_user._ground_truth) - self._sim_user._cursor,
             "stats": self._sim_user.get_stats(),
         }
         path = episode_dir / "user_decision.json"
@@ -176,7 +168,7 @@ class UserEnabledTerminus2(Terminus2):
         chat,
         logging_dir: Path | None = None,
         original_instruction: str = "",
-    ) -> None:
+    ) -> int:
         if self._context is None:
             raise RuntimeError("Agent context is not set.")
         if self._session is None:
@@ -190,14 +182,12 @@ class UserEnabledTerminus2(Terminus2):
 
             if not await self._session.is_session_alive():
                 log.debug("Session ended at turn %d", turn)
-                return
+                return turn + 1
 
             # Context summarization (inherited from Terminus2)
             if original_instruction and self._enable_summarize:
                 summary = await self._check_proactive_summarization(
-                    chat,
-                    original_instruction,
-                    self._session,
+                    chat, original_instruction, self._session,
                 )
                 if summary:
                     handoff, refs = summary
@@ -209,61 +199,40 @@ class UserEnabledTerminus2(Terminus2):
 
             # LLM call
             (
-                commands,
-                is_done,
-                feedback,
-                analysis,
-                plan,
-                llm_resp,
+                commands, is_done, feedback, analysis, plan, llm_resp,
             ) = await self._handle_llm_interaction(
-                chat,
-                prompt,
-                log_paths,
-                original_instruction,
-                self._session,
+                chat, prompt, log_paths, original_instruction, self._session,
             )
 
             # Bookkeeping: subagent refs from summarization
             if self._pending_subagent_refs:
-                from harbor.models.trajectories import (
-                    Observation,
-                    ObservationResult,
-                    Step,
-                )
-
-                self._trajectory_steps.append(
-                    Step(
-                        step_id=len(self._trajectory_steps) + 1,
-                        timestamp=datetime.now(UTC).isoformat(),
-                        source="system",
-                        message="Performed context summarization.",
-                        observation=Observation(
-                            results=[
-                                ObservationResult(
-                                    subagent_trajectory_ref=self._pending_subagent_refs,
-                                )
-                            ]
-                        ),
-                    )
-                )
+                from harbor.models.trajectories import Step, Observation, ObservationResult
+                self._trajectory_steps.append(Step(
+                    step_id=len(self._trajectory_steps) + 1,
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    source="system",
+                    message="Performed context summarization.",
+                    observation=Observation(results=[
+                        ObservationResult(
+                            subagent_trajectory_ref=self._pending_subagent_refs,
+                        )
+                    ]),
+                ))
                 self._pending_subagent_refs = None
 
             if self._pending_handoff_prompt:
                 from harbor.models.trajectories import Step
-
                 if self._linear_history:
                     self._split_trajectory_on_summarization(
                         self._pending_handoff_prompt,
                     )
                 else:
-                    self._trajectory_steps.append(
-                        Step(
-                            step_id=len(self._trajectory_steps) + 1,
-                            timestamp=datetime.now(UTC).isoformat(),
-                            source="user",
-                            message=self._pending_handoff_prompt,
-                        )
-                    )
+                    self._trajectory_steps.append(Step(
+                        step_id=len(self._trajectory_steps) + 1,
+                        timestamp=datetime.now(timezone.utc).isoformat(),
+                        source="user",
+                        message=self._pending_handoff_prompt,
+                    ))
                 self._pending_handoff_prompt = None
 
             # Trajectory content
@@ -280,7 +249,9 @@ class UserEnabledTerminus2(Terminus2):
             self._context.n_input_tokens = chat.total_input_tokens
             self._context.n_output_tokens = chat.total_output_tokens
             self._context.n_cache_tokens = chat.total_cache_tokens
-            self._context.cost_usd = chat.total_cost if chat.total_cost > 0 else None
+            self._context.cost_usd = (
+                chat.total_cost if chat.total_cost > 0 else None
+            )
 
             # Parse errors → retry without consulting user
             if feedback and "ERROR:" in feedback:
@@ -293,8 +264,7 @@ class UserEnabledTerminus2(Terminus2):
 
             # Execute commands
             _, terminal_output = await self._execute_commands(
-                commands,
-                self._session,
+                commands, self._session,
             )
 
             was_pending = self._pending_completion
@@ -325,15 +295,12 @@ class UserEnabledTerminus2(Terminus2):
                         "Task done. User sim stats: %s",
                         self._sim_user.get_stats(),
                     )
-                    return
+                    return turn + 1
 
                 # First completion signal — let the user sim weigh in
                 if self._check_on_completion:
                     dec = await self._consult_user(
-                        observation,
-                        analysis,
-                        turn + 1,
-                        completing=True,
+                        observation, analysis, turn + 1, completing=True,
                         logging_dir=logging_dir,
                     )
                     if dec.has_message:
@@ -347,10 +314,7 @@ class UserEnabledTerminus2(Terminus2):
 
             # ── normal turn: consult simulated user ──
             dec = await self._consult_user(
-                observation,
-                analysis,
-                turn + 1,
-                completing=False,
+                observation, analysis, turn + 1, completing=False,
                 logging_dir=logging_dir,
             )
             if dec.has_message:
@@ -360,6 +324,8 @@ class UserEnabledTerminus2(Terminus2):
                 continue
 
             prompt = observation
+
+        return self._n_episodes
 
     # ── chat injection ───────────────────────────────────────────────
 

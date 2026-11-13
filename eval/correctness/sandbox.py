@@ -8,7 +8,6 @@ a 20-turn / 10-min budget, and pulls back the verdict.json.
 The judge uses CLAUDE_CODE_OAUTH_TOKEN (subscription auth, flat cost) — same
 mechanism as the existing Opus subscription cohort.
 """
-
 from __future__ import annotations
 
 import json
@@ -17,6 +16,7 @@ import os
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 from dirhash import dirhash
 from e2b import AsyncSandbox
@@ -28,12 +28,12 @@ TASKS_DIR = REPO_ROOT / "tasks"
 
 JUDGE_TIMEOUT_SEC = 600  # 10 min wall clock for the judge agent itself
 JUDGE_TIMEOUT_SEC_HEAVY = 1200  # 20 min for tasks with build_timeout_sec >= 600
-# (e.g. cc-backend-implement-50b2b1, where the agentic
-# judge has to wait for `go build` + `go test` on a
-# ~30k-LOC Go web app — too slow to fit in 600s).
+                                # (e.g. cc-backend-implement-50b2b1, where the agentic
+                                # judge has to wait for `go build` + `go test` on a
+                                # ~30k-LOC Go web app — too slow to fit in 600s).
 JUDGE_MAX_TURNS = 50  # bumped from 40 — complex tasks (e.g. cli-task-ea3f8f,
-# sd-scripts-reg-image-dedup) hit "Error: Reached max turns"
-# before writing verdict.json.
+                       # sd-scripts-reg-image-dedup) hit "Error: Reached max turns"
+                       # before writing verdict.json.
 SANDBOX_BUFFER_SEC = 180  # extra time on the sandbox for setup + teardown
 
 
@@ -52,12 +52,11 @@ def judge_timeout_for_task(task_name: str) -> int:
         # Lightweight regex scan — avoid importing toml just for one field.
         text = task_toml.read_text()
         import re
-
         m = re.search(r"build_timeout_sec\s*=\s*([0-9.]+)", text)
         if m and float(m.group(1)) >= 600:
             return JUDGE_TIMEOUT_SEC_HEAVY
-    except (OSError, ValueError):
-        log.debug("could not read build_timeout_sec for %s", task_name, exc_info=True)
+    except Exception:
+        pass
     return JUDGE_TIMEOUT_SEC
 
 
@@ -92,7 +91,7 @@ class JudgeInputs:
     # + log_parsers.py + swe_constants.py + test_manifest.yaml. Mounted into the
     # sandbox so the judge can run the canonical test.sh exactly as Harbor would,
     # not just read it.
-    tests_files: dict[str, bytes] | None = None
+    tests_files: dict[str, bytes] = None  # type: ignore[assignment]
     # Phase 1/2 split (see eval/correctness/prompts/judge_phase{1,2}_system.md):
     #   phase=1  → DECOMPOSE-ONLY (apply oracle.patch; produce canonical_goals.json)
     #   phase=2  → SCORE-ONLY (apply agent.patch + use frozen rubric from
@@ -193,17 +192,11 @@ async def run_judge_in_e2b(
     # infra-side hiccup, common at high concurrency. Up to 3 attempts with
     # exponential backoff. Permanent errors (404 missing template, auth) fail fast.
     import asyncio as _asyncio
-
     last_err: Exception | None = None
     sb = None
     for attempt in range(3):
         try:
-            log.info(
-                "spawning E2B sandbox: template=%s trial=%s (attempt %d)",
-                alias,
-                trial_id,
-                attempt + 1,
-            )
+            log.info("spawning E2B sandbox: template=%s trial=%s (attempt %d)", alias, trial_id, attempt + 1)
             sb = await AsyncSandbox.create(
                 template=alias,
                 envs=auth_envs,
@@ -219,19 +212,10 @@ async def run_judge_in_e2b(
             break
         except Exception as e:
             msg = str(e)
-            if (
-                "ProtocolError" in type(e).__name__
-                or "SEND_SETTINGS" in msg
-                or "ConnectionState.CLOSED" in msg
-            ):
+            if "ProtocolError" in type(e).__name__ or "SEND_SETTINGS" in msg or "ConnectionState.CLOSED" in msg:
                 last_err = e
-                wait = 2**attempt  # 1s, 2s, 4s
-                log.warning(
-                    "sandbox spawn ProtocolError attempt %d, retrying in %ds: %s",
-                    attempt + 1,
-                    wait,
-                    msg[:120],
-                )
+                wait = 2 ** attempt  # 1s, 2s, 4s
+                log.warning("sandbox spawn ProtocolError attempt %d, retrying in %ds: %s", attempt + 1, wait, msg[:120])
                 await _asyncio.sleep(wait)
                 continue
             raise
@@ -249,9 +233,7 @@ async def run_judge_in_e2b(
         # root sidesteps every permission-denied class. After the apply we
         # chmod world-rwX so the judge agent can still read/run tests against
         # the patched workspace.
-        patch_to_apply = (
-            inputs.oracle_patch if inputs.phase == 1 else inputs.agent_patch
-        )
+        patch_to_apply = inputs.oracle_patch if inputs.phase == 1 else inputs.agent_patch
         await sb.files.write("/tmp/agent.patch", patch_to_apply)
         # Phase-1 with no oracle patch still needs the repo discovery (the
         # judge's first_message references {repo_hint}), but the apply step
@@ -272,11 +254,11 @@ async def run_judge_in_e2b(
             'ROOTS="/workspace /opt /home /app /repo /tmp /entire-cli /entireio-cli /no-magic"; '
             'if [ -n "${HARBOR_REPO_PATHS:-}" ]; then '
             '  ROOTS="$ROOTS $(echo "$HARBOR_REPO_PATHS" | tr ":" " ")"; '
-            "fi; "
+            'fi; '
             'EXISTING=""; '
             'for r in $ROOTS; do [ -e "$r" ] && EXISTING="$EXISTING $r"; done; '
             'if [ -z "$EXISTING" ]; then echo "NO_REPO_ROOTS_EXIST" >&2; exit 1; fi; '
-            "REPO=$(find $EXISTING -maxdepth 3 -name .git \\( -type d -o -type f \\) 2>/dev/null | head -1 | xargs -I{} dirname {}); "
+            'REPO=$(find $EXISTING -maxdepth 3 -name .git \\( -type d -o -type f \\) 2>/dev/null | head -1 | xargs -I{} dirname {}); '
             'if [ -z "$REPO" ]; then echo "NO_GIT_REPO_FOUND" >&2; exit 1; fi; '
             'cd "$REPO" && echo "applying to $(pwd)" && '
             # safe.directory='*' lets root run git on repos owned by `agent`
@@ -287,30 +269,22 @@ async def run_judge_in_e2b(
                 # access. Used for Phase-1 tasks with no canonical oracle patch.
                 'chmod -R a+rwX "$REPO" 2>/dev/null || true'
                 if skip_apply
-                else 'git -c safe.directory="*" apply --whitespace=nowarn /tmp/agent.patch && '
+                else
+                'git -c safe.directory="*" apply --whitespace=nowarn /tmp/agent.patch && '
                 'chmod -R a+rwX "$REPO" 2>/dev/null || true'
             ),
-            timeout=120,
-            user="root",
+            timeout=120, user="root",
         )
         if apply.exit_code != 0:
             # Intended judge model (the run errored before we picked which branch);
             # default to the claude path since judge_via_codex requires an explicit opt-in env.
-            intended_model = (
-                f"codex:{os.environ.get('CODEX_JUDGE_MODEL', JUDGE_MODEL_CODEX_DEFAULT)}"
-                if judge_via_codex
-                else JUDGE_MODEL_CLAUDE
-            )
+            intended_model = f"codex:{os.environ.get('CODEX_JUDGE_MODEL', JUDGE_MODEL_CODEX_DEFAULT)}" if judge_via_codex else JUDGE_MODEL_CLAUDE
             return JudgeRunResult(
-                verdict={
-                    "error": "patch_apply_failed",
-                    "stdout": apply.stdout[-2000:],
-                    "stderr": apply.stderr[-2000:],
-                },
-                stdout=apply.stdout,
-                stderr=apply.stderr,
-                exit_code=apply.exit_code,
-                sandbox_id=sandbox_id,
+                verdict={"error": "patch_apply_failed",
+                         "stdout": apply.stdout[-2000:],
+                         "stderr": apply.stderr[-2000:]},
+                stdout=apply.stdout, stderr=apply.stderr,
+                exit_code=apply.exit_code, sandbox_id=sandbox_id,
                 judge_model=intended_model,
             )
 
@@ -326,7 +300,7 @@ async def run_judge_in_e2b(
         # `command -v claude` returns empty even though the binary exists.
         # We explicitly prepend `~/.local/bin` everywhere we look for or run
         # claude (also covers `/root/.local/bin` for tasks that run as root).
-        _PATH_PREFIX = 'export PATH="$HOME/.local/bin:/root/.local/bin:$PATH"; '
+        _PATH_PREFIX = "export PATH=\"$HOME/.local/bin:/root/.local/bin:$PATH\"; "
         check_claude = await sb.commands.run(
             _PATH_PREFIX + "command -v claude || true", timeout=10
         )
@@ -338,14 +312,10 @@ async def run_judge_in_e2b(
             )
             if install.exit_code != 0:
                 return JudgeRunResult(
-                    verdict={
-                        "error": "claude_install_failed",
-                        "stderr": install.stderr[-2000:],
-                    },
-                    stdout=install.stdout,
-                    stderr=install.stderr,
-                    exit_code=install.exit_code,
-                    sandbox_id=sandbox_id,
+                    verdict={"error": "claude_install_failed",
+                             "stderr": install.stderr[-2000:]},
+                    stdout=install.stdout, stderr=install.stderr,
+                    exit_code=install.exit_code, sandbox_id=sandbox_id,
                     judge_model=JUDGE_MODEL_CLAUDE,
                 )
             # Re-verify claude is now resolvable with the PATH prefix.
@@ -356,15 +326,11 @@ async def run_judge_in_e2b(
             )
             if not recheck.stdout.strip():
                 return JudgeRunResult(
-                    verdict={
-                        "error": "claude_install_post_check_failed",
-                        "install_stdout_tail": install.stdout[-1000:],
-                        "install_stderr_tail": install.stderr[-1000:],
-                    },
-                    stdout=install.stdout,
-                    stderr=install.stderr,
-                    exit_code=1,
-                    sandbox_id=sandbox_id,
+                    verdict={"error": "claude_install_post_check_failed",
+                             "install_stdout_tail": install.stdout[-1000:],
+                             "install_stderr_tail": install.stderr[-1000:]},
+                    stdout=install.stdout, stderr=install.stderr,
+                    exit_code=1, sandbox_id=sandbox_id,
                     judge_model=JUDGE_MODEL_CLAUDE,
                 )
             log.info("claude-code resolved at: %s", recheck.stdout.strip())
@@ -372,26 +338,15 @@ async def run_judge_in_e2b(
         # 2b. Legacy in-sandbox OR proxy — superseded by direct routing per
         # OR's claude-code cookbook. Kept guarded by a deprecated flag for
         # backwards-compat with any one-off experiments that still set it.
-        if (
-            judge_via_or
-            and or_api_key
-            and os.environ.get("JUDGE_OR_USE_LEGACY_PROXY") == "1"
-        ):
-            or_target_model = os.environ.get(
-                "JUDGE_OR_MODEL", "anthropic/claude-opus-4.6"
-            )
-            proxy_script = (
-                '''#!/usr/bin/env python3
+        if judge_via_or and or_api_key and os.environ.get("JUDGE_OR_USE_LEGACY_PROXY") == "1":
+            or_target_model = os.environ.get("JUDGE_OR_MODEL", "anthropic/claude-opus-4.6")
+            proxy_script = '''#!/usr/bin/env python3
 """Minimal OR proxy: GET /v1/models/<*> → 200, POST /v1/messages → rewrite model + forward."""
 import http.server, urllib.request, json, sys
 
 TARGET_URL = "https://openrouter.ai/api/v1/messages"
-OR_API_KEY = "'''
-                + or_api_key
-                + '''"
-REMAP_MODEL = "'''
-                + or_target_model
-                + """"
+OR_API_KEY = "''' + or_api_key + '''"
+REMAP_MODEL = "''' + or_target_model + '''"
 PORT = 4210
 
 class Proxy(http.server.BaseHTTPRequestHandler):
@@ -462,8 +417,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"OR-proxy: localhost:{PORT} → {TARGET_URL} model={REMAP_MODEL}", flush=True)
     http.server.HTTPServer(("127.0.0.1", PORT), Proxy).serve_forever()
-"""
-            )
+'''
             await sb.files.write("/tmp/or_proxy.py", proxy_script)
             await sb.commands.run(
                 "nohup python3 /tmp/or_proxy.py > /tmp/or_proxy.log 2>&1 &",
@@ -480,26 +434,18 @@ if __name__ == "__main__":
                 timeout=15,
             )
             if probe.exit_code != 0 or "OR_PROXY_UP" not in probe.stdout:
-                log.warning(
-                    "OR-proxy DID NOT start: %s", (probe.stdout + probe.stderr)[:500]
-                )
+                log.warning("OR-proxy DID NOT start: %s", (probe.stdout + probe.stderr)[:500])
             else:
-                log.info(
-                    "OR-proxy started in sandbox: localhost:4210 → %s", or_target_model
-                )
+                log.info("OR-proxy started in sandbox: localhost:4210 → %s", or_target_model)
 
         # 3. Drop input files under the agent user's home — `USER agent` in the
         # task Dockerfile means /judge_inputs/ at root is not writable.
         inputs_dir = "/tmp/judge_inputs"
         tests_dir = f"{inputs_dir}/tests"
         logs_dir = f"{inputs_dir}/logs"
-        await sb.commands.run(
-            f"mkdir -p {inputs_dir} {tests_dir} {logs_dir}", timeout=10
-        )
+        await sb.commands.run(f"mkdir -p {inputs_dir} {tests_dir} {logs_dir}", timeout=10)
         await sb.files.write(f"{inputs_dir}/README.md", inputs.readme)
-        await sb.files.write(
-            f"{inputs_dir}/user_simulation_prompt.md", inputs.user_sim_prompt
-        )
+        await sb.files.write(f"{inputs_dir}/user_simulation_prompt.md", inputs.user_sim_prompt)
         await sb.files.write(f"{inputs_dir}/oracle.patch", inputs.oracle_patch)
         # Phase-1 fallback file: present only for tasks without an oracle patch.
         # When non-empty, the Phase 1 first_message redirects the judge to read
@@ -516,18 +462,14 @@ if __name__ == "__main__":
         # Phase 2 only: upload the frozen rubric from the host so the judge
         # reads it instead of re-deriving goals.
         if inputs.phase == 2 and inputs.canonical_goals_json:
-            await sb.files.write(
-                f"{inputs_dir}/canonical_goals.json", inputs.canonical_goals_json
-            )
+            await sb.files.write(f"{inputs_dir}/canonical_goals.json", inputs.canonical_goals_json)
 
         # Mount the task's full tests/ dir so the judge can run the canonical
         # test.sh, not just read it. Mirrors Harbor's verifier mount path.
         for filename, content in (inputs.tests_files or {}).items():
             await sb.files.write(f"{tests_dir}/{filename}", content)
         # test.sh needs to be executable.
-        await sb.commands.run(
-            f"chmod +x {tests_dir}/test.sh 2>/dev/null || true", timeout=10
-        )
+        await sb.commands.run(f"chmod +x {tests_dir}/test.sh 2>/dev/null || true", timeout=10)
 
         # 3. Run judge agent headlessly. `claude --print` runs to completion;
         # --max-turns caps the agentic loop; `timeout` is the hard wall-clock kill.
@@ -610,14 +552,17 @@ if __name__ == "__main__":
                 f"{codex_auth_blob}\n"
                 f"{heredoc_marker}\n"
                 f"chmod 600 /root/.codex/auth.json",
-                timeout=30,
-                user="root",
+                timeout=30, user="root",
             )
             # Codex doesn't have a separate system-prompt flag; concat system + first message.
             # Inline the system-prompt content directly (don't try to shell-expand $(cat ...)
             # — we shlex.quote the final string for safe arg passing, which would prevent
             # expansion anyway).
-            full_instruction = f"{inputs.system_prompt}\n\n---\n\n{first_message}"
+            full_instruction = (
+                f"{inputs.system_prompt}"
+                f"\n\n---\n\n"
+                f"{first_message}"
+            )
             codex_version = os.environ.get("CODEX_CLI_VERSION", "0.133.0")
             # Install codex CLI if not pre-baked, then exec. (~60s install when fresh.)
             judge_cmd = (
@@ -640,13 +585,9 @@ if __name__ == "__main__":
             # CC honors ANTHROPIC_AUTH_TOKEN auth with no /v1/models pre-flight,
             # so the model name is forwarded as-is to OR (no rewriting needed).
             if judge_via_or:
-                or_target = os.environ.get(
-                    "JUDGE_OR_MODEL", "anthropic/claude-opus-4.6"
-                )
+                or_target = os.environ.get("JUDGE_OR_MODEL", "anthropic/claude-opus-4.6")
                 judge_model_label = f"or:{or_target}"
-                claude_model = (
-                    or_target  # OR's dot notation, e.g. anthropic/claude-opus-4.6
-                )
+                claude_model = or_target  # OR's dot notation, e.g. anthropic/claude-opus-4.6
             else:
                 judge_model_label = JUDGE_MODEL_CLAUDE
                 claude_model = JUDGE_MODEL_CLAUDE
@@ -659,7 +600,7 @@ if __name__ == "__main__":
                 f"--model {claude_model} "
                 f"--dangerously-skip-permissions "
                 f"--setting-sources user "
-                f'--append-system-prompt "$(cat {inputs_dir}/judge_system.md)" '
+                f"--append-system-prompt \"$(cat {inputs_dir}/judge_system.md)\" "
                 f"{shlex.quote(first_message)}"
             )
         # Run from /tmp so claude doesn't pick up the repo's
@@ -671,63 +612,53 @@ if __name__ == "__main__":
         # Also catch the CommandExitException raised on non-zero exit — claude
         # may have written verdict.json successfully BEFORE the hook failed.
         from e2b.sandbox.commands.command_handle import CommandExitException
-
         try:
             # codex needs root for apt-get install + npm -g; harmless for claude path.
-            judge_user: str | None = (
-                "root" if (judge_via_codex and codex_auth_blob) else None
+            judge_user = "root" if (judge_via_codex and codex_auth_blob) else None
+            result = await sb.commands.run(
+                judge_cmd, timeout=timeout_sec + 60, cwd="/tmp",
+                **({"user": judge_user} if judge_user else {}),
             )
-            # user=None is the SDK default (the sandbox's default user).
-            cmd_result = await sb.commands.run(
-                judge_cmd,
-                timeout=timeout_sec + 60,
-                cwd="/tmp",
-                user=judge_user,
-            )
-            exit_code: int = cmd_result.exit_code
-            stdout: str = cmd_result.stdout
-            stderr: str = cmd_result.stderr
+            exit_code = result.exit_code
+            stdout, stderr = result.stdout, result.stderr
         except CommandExitException as e:
             exit_code = getattr(e, "exit_code", 1)
             stdout = getattr(e, "stdout", "") or ""
             stderr = getattr(e, "stderr", "") or str(e)
-            log.warning(
-                "judge exited non-zero (%s); attempting verdict read anyway", exit_code
-            )
+            log.warning("judge exited non-zero (%s); attempting verdict read anyway", exit_code)
 
-        log.info(
-            "judge exit=%s stdout_len=%d stdout_tail=%r stderr_tail=%r",
-            exit_code,
-            len(stdout),
-            stdout[-400:],
-            (stderr or "")[-300:],
-        )
+        class _R:
+            pass
+        result = _R()
+        result.exit_code = exit_code
+        result.stdout = stdout
+        result.stderr = stderr
+        log.info("judge exit=%s stdout_len=%d stdout_tail=%r stderr_tail=%r",
+                 result.exit_code, len(result.stdout),
+                 result.stdout[-400:], (result.stderr or "")[-300:])
 
         # 4. Pull output file. Phase 1 writes canonical_goals.json; phase 2 +
         # legacy single-pass mode both write verdict.json.
-        output_filename = (
-            "canonical_goals.json" if inputs.phase == 1 else "verdict.json"
-        )
+        output_filename = "canonical_goals.json" if inputs.phase == 1 else "verdict.json"
         verdict: dict
         try:
             raw = await sb.files.read(f"{inputs_dir}/{output_filename}")
             verdict = json.loads(raw)
         except Exception as e:
-            log.debug("reading %s failed", output_filename, exc_info=True)
             verdict = {
                 "error": "verdict_read_failed",
                 "exception": str(e),
                 "expected_filename": output_filename,
-                "judge_exit_code": exit_code,
-                "judge_stdout_tail": stdout[-2000:],
-                "judge_stderr_tail": stderr[-2000:],
+                "judge_exit_code": result.exit_code,
+                "judge_stdout_tail": result.stdout[-2000:],
+                "judge_stderr_tail": result.stderr[-2000:],
             }
 
         return JudgeRunResult(
             verdict=verdict,
-            stdout=stdout,
-            stderr=stderr,
-            exit_code=exit_code,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            exit_code=result.exit_code,
             sandbox_id=sandbox_id,
             judge_model=judge_model_label,
         )
@@ -735,4 +666,4 @@ if __name__ == "__main__":
         try:
             await sb.kill()
         except Exception as e:
-            log.warning("sandbox kill failed for %s: %s", sandbox_id, e, exc_info=True)
+            log.warning("sandbox kill failed for %s: %s", sandbox_id, e)

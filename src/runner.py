@@ -56,24 +56,16 @@ log = logging.getLogger("runner")
 # ── agent type registry ───────────────────────────────────────────────────────
 # Agent types with user simulation support (custom wrappers in src/user_agent/)
 _USER_SIM_AGENT_TYPES = {
-    "terminus": "user_agent.agents.user_enabled_agent:UserEnabledTerminus2",
+    "terminus":    "user_agent.agents.user_enabled_agent:UserEnabledTerminus2",
     "claude-code": "user_agent.agents.user_enabled_claude_code:UserEnabledClaudeCode",
-    "codex": "user_agent.agents.user_enabled_codex:UserEnabledCodex",
+    "codex":       "user_agent.agents.user_enabled_codex:UserEnabledCodex",
 }
 
 # Agent types without user simulation (Harbor's installed CLI agents, single-shot)
 _PASSTHROUGH_AGENT_TYPES = {
-    "aider",
-    "cline-cli",
-    "cursor-cli",
-    "goose",
-    "swe-agent",
-    "mini-swe-agent",
-    "opencode",
-    "openhands",
-    "openhands-sdk",
-    "kimi-cli",
-    "qwen-coder",
+    "aider", "cline-cli", "cursor-cli", "goose",
+    "swe-agent", "mini-swe-agent", "opencode", "openhands",
+    "openhands-sdk", "kimi-cli", "qwen-coder",
 }
 
 VALID_AGENT_TYPES = set(_USER_SIM_AGENT_TYPES) | _PASSTHROUGH_AGENT_TYPES
@@ -83,17 +75,17 @@ VALID_AGENT_TYPES = set(_USER_SIM_AGENT_TYPES) | _PASSTHROUGH_AGENT_TYPES
 
 # Maps LiteLLM provider prefix → (env var name, env var key passed to agent)
 _PROVIDER_MAP = {
-    "gemini": ("GEMINI_API_KEY", "GEMINI_API_KEY"),
-    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
-    "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_API_KEY"),
-    "openai": ("OPENAI_API_KEY", "OPENAI_API_KEY"),
-    "chutes": ("CHUTES_API_KEY", "ANTHROPIC_API_KEY"),
-    "fireworks": ("FIREWORKS_API_KEY", "ANTHROPIC_API_KEY"),
-    "glm": ("GLM_API_KEY", "ANTHROPIC_API_KEY"),
-    "glmd": ("GLM_API_KEY", "ANTHROPIC_API_KEY"),
-    "minimaxd": ("MINIMAX_API_KEY", "ANTHROPIC_API_KEY"),
-    "ark": ("ARK_API_KEY", "ANTHROPIC_API_KEY"),
-    "deepseek": ("DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"),
+    "gemini":      ("GEMINI_API_KEY",      "GEMINI_API_KEY"),
+    "anthropic":   ("ANTHROPIC_API_KEY",   "ANTHROPIC_API_KEY"),
+    "openrouter":  ("OPENROUTER_API_KEY",  "OPENROUTER_API_KEY"),
+    "openai":      ("OPENAI_API_KEY",      "OPENAI_API_KEY"),
+    "chutes":      ("CHUTES_API_KEY",      "ANTHROPIC_API_KEY"),
+    "fireworks":   ("FIREWORKS_API_KEY",   "ANTHROPIC_API_KEY"),
+    "glm":         ("GLM_API_KEY",         "ANTHROPIC_API_KEY"),
+    "glmd":        ("GLM_API_KEY",         "ANTHROPIC_API_KEY"),
+    "minimaxd":    ("MINIMAX_API_KEY",     "ANTHROPIC_API_KEY"),
+    "ark":         ("ARK_API_KEY",         "ANTHROPIC_API_KEY"),
+    "deepseek":    ("DEEPSEEK_API_KEY",    "ANTHROPIC_API_KEY"),
 }
 
 # Proxy URLs for routing non-Anthropic models through Claude Code CLI.
@@ -136,12 +128,7 @@ def resolve_model(model_arg: str) -> tuple[str, str, str]:
         api_key = os.environ.get(env_var, "")
         if api_key:
             full_model = f"{provider}/{model_arg}"
-            log.info(
-                "No provider prefix on %r — using %s (found %s)",
-                model_arg,
-                full_model,
-                env_var,
-            )
+            log.info("No provider prefix on %r — using %s (found %s)", model_arg, full_model, env_var)
             return full_model, api_key, agent_env_var
 
     log.error(
@@ -153,14 +140,11 @@ def resolve_model(model_arg: str) -> tuple[str, str, str]:
 
 # ── docker helpers ────────────────────────────────────────────────────────────
 
-
 def load_docker_image(tar_path: Path) -> str:
     log.info("Loading docker image from %s ...", tar_path)
     result = subprocess.run(
         ["docker", "load", "--input", str(tar_path)],
-        capture_output=True,
-        text=True,
-        check=True,
+        capture_output=True, text=True, check=True,
     )
     output = result.stdout.strip()
     log.info("docker load: %s", output)
@@ -196,8 +180,7 @@ def load_user_messages(task_dir: Path, analysis: dict) -> list[str]:
     candidates = analysis.get("user_messages")
     if isinstance(candidates, list):
         return [
-            msg
-            for msg in candidates
+            msg for msg in candidates
             if isinstance(msg, str) and not msg.startswith("[Request interrupted")
         ]
 
@@ -235,7 +218,6 @@ def _compute_message_guidance(gt_count: int) -> tuple[int, int]:
     cap is enforced; the user sim decides based on the session context.
     """
     import math
-
     low = max(1, math.ceil(gt_count * 0.5))
     high = max(low + 1, math.ceil(gt_count * 1.5))
     return low, high
@@ -243,7 +225,7 @@ def _compute_message_guidance(gt_count: int) -> tuple[int, int]:
 
 def _extract_gt_session_duration(task_dir: Path) -> float | None:
     """Extract the original session duration in seconds from original_session.json."""
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     session_path = task_dir / "original_session.json"
     if not session_path.exists():
@@ -258,7 +240,7 @@ def _extract_gt_session_duration(task_dir: Path) -> float | None:
             t1 = datetime.fromisoformat(end)
             return (t1 - t0).total_seconds()
     except Exception as exc:
-        log.debug("Could not extract GT session duration: %s", exc, exc_info=True)
+        log.debug("Could not extract GT session duration: %s", exc)
 
     return None
 
@@ -277,7 +259,6 @@ def resolve_task_dir(task_name: str) -> Path | None:
 
 # ── main ──────────────────────────────────────────────────────────────────────
 
-
 async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
     """Run a single task by name."""
     # Resolve action agent model + key
@@ -294,14 +275,10 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
     is_fireworks = action_provider == "fireworks"
     is_glm = action_provider == "glm"
     proxy_label = (
-        " (via Chutes)"
-        if is_chutes
-        else " (via OpenRouter)"
-        if is_openrouter
-        else " (via Fireworks)"
-        if is_fireworks
-        else " (via Z.AI direct)"
-        if is_glm
+        " (via Chutes)" if is_chutes
+        else " (via OpenRouter)" if is_openrouter
+        else " (via Fireworks)" if is_fireworks
+        else " (via Z.AI direct)" if is_glm
         else ""
     )
 
@@ -339,13 +316,13 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
     # Compute GT-based message guidance range (soft target, no hard cap)
     gt_count = len(user_messages)
     msg_low, msg_high = _compute_message_guidance(gt_count)
-    log.info("Message guidance: %d\u2013%d (from GT=%d)", msg_low, msg_high, gt_count)
+    log.info("Message guidance: %d–%d (from GT=%d)", msg_low, msg_high, gt_count)
 
     # Inject guidance into session analysis so user sim sees it
     guidance_note = (
         f"\n\n## Message Guidance (auto-generated)\n"
         f"The real user sent {gt_count} messages in the original session. "
-        f"Aim for **{msg_low}\u2013{msg_high} messages** total. "
+        f"Aim for **{msg_low}–{msg_high} messages** total. "
         f"This is a soft target — send fewer if the agent handles everything "
         f"well, send more if it needs correction. Do NOT treat any cap in "
         f"the session analysis above as a hard limit; use this range instead.\n\n"
@@ -390,7 +367,7 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
         "call_user_on_completion": args.call_user_on_completion,
     }
 
-    setup_timeout = getattr(args, "setup_timeout", None)
+    setup_timeout = getattr(args, 'setup_timeout', None)
 
     # Build agent env: API key + optional proxy for non-Anthropic models.
     # When using a proxy (Chutes/OpenRouter), Claude Code CLI needs:
@@ -456,7 +433,7 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
         # OpenRouter: use a local LiteLLM proxy inside the E2B sandbox.
         # Claude Code sends Anthropic beta headers that OpenRouter rejects for
         # non-Anthropic models. The proxy (with drop_params=true) strips them.
-        # See agentsmd-rl/scripts/eval_models_overnight.sh for the reference setup.
+        # Ref: agentsmd-rl/scripts/eval_models_overnight.sh
         or_model = action_model.split("/", 1)[1]  # strip "openrouter/"
         proxy_port = "4210"
         # Tell Claude Code to connect to localhost proxy
@@ -482,9 +459,7 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
         os.environ.update(proxy_vars)
         # Keep action_model as a standard Claude name (proxy remaps it)
         action_model = "claude-sonnet-4-6"
-        log.info(
-            "OpenRouter via LiteLLM proxy: localhost:%s → %s", proxy_port, or_model
-        )
+        log.info("OpenRouter via LiteLLM proxy: localhost:%s → %s", proxy_port, or_model)
     elif is_fireworks and is_proxy_agent:
         # Fireworks: use a local proxy inside the E2B sandbox (like OpenRouter).
         # Claude Code CLI rejects non-Claude model names client-side, so we give it
@@ -526,12 +501,7 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
         agent_env.update(proxy_vars)
         os.environ.update(proxy_vars)
         action_model = "claude-sonnet-4-6"
-        log.info(
-            "Fireworks via proxy: localhost:%s → %s (fallback: OpenRouter/%s)",
-            proxy_port,
-            fw_model,
-            or_fallback,
-        )
+        log.info("Fireworks via proxy: localhost:%s → %s (fallback: OpenRouter/%s)", proxy_port, fw_model, or_fallback)
     elif is_glm and is_proxy_agent:
         # Z.AI GLM: speaks Anthropic Messages API natively, but we still use an
         # in-sandbox proxy so it can fall back to OpenRouter on 429 (rate limit).
@@ -563,13 +533,9 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
         agent_env.update(proxy_vars)
         os.environ.update(proxy_vars)
         action_model = "claude-sonnet-4-6"
-        log.info(
-            "Z.AI GLM via proxy: localhost:%s → %s (fallback: OpenRouter)",
-            proxy_port,
-            glm_model,
-        )
+        log.info("Z.AI GLM via proxy: localhost:%s → %s (fallback: OpenRouter)", proxy_port, glm_model)
 
-    agent_timeout = getattr(args, "agent_timeout", None)
+    agent_timeout = getattr(args, 'agent_timeout', None)
 
     if agent_type in _USER_SIM_AGENT_TYPES:
         agent_config = AgentConfig(
@@ -581,9 +547,7 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
             env=agent_env,
         )
     else:
-        log.info(
-            "Using installed agent type: %s (user simulation not supported)", agent_type
-        )
+        log.info("Using installed agent type: %s (user simulation not supported)", agent_type)
         agent_config = AgentConfig(
             name=agent_type,
             model_name=action_model,
@@ -592,7 +556,7 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
             env=agent_env,
         )
 
-    env_type = getattr(args, "env_type", None)
+    env_type = getattr(args, 'env_type', None)
     env_kwargs: dict = {"delete": not args.keep}
     if env_type:
         env_kwargs["type"] = EnvironmentType(env_type)
@@ -617,21 +581,15 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
     print(f"  reward : {reward}")
     print(f"  success: {result.exception_info is None}")
     if result.exception_info:
-        print(
-            f"  error  : {result.exception_info.exception_type}: {result.exception_info.exception_message}"
-        )
-    print(f"  wall_clock : {trial_elapsed:.0f}s ({trial_elapsed / 60:.1f}m)")
+        print(f"  error  : {result.exception_info.exception_type}: {result.exception_info.exception_message}")
+    print(f"  wall_clock : {trial_elapsed:.0f}s ({trial_elapsed/60:.1f}m)")
     if gt_duration:
-        print(f"  gt_duration: {gt_duration:.0f}s ({gt_duration / 60:.1f}m)")
-        print(
-            f"  speedup    : {gt_duration / trial_elapsed:.2f}x"
-            if trial_elapsed > 0
-            else ""
-        )
+        print(f"  gt_duration: {gt_duration:.0f}s ({gt_duration/60:.1f}m)")
+        print(f"  speedup    : {gt_duration/trial_elapsed:.2f}x" if trial_elapsed > 0 else "")
     print("=" * 60)
 
     # Write timing.json into each trial directory for this task
-    _write_timing(Path(args.trials_dir), task_name, trial_elapsed, gt_duration)
+    _write_timing(task_dir, Path(args.trials_dir), task_name, trial_elapsed, gt_duration)
 
     # Copy user_simulation_prompt.md into trial dirs so it gets uploaded with traces
     _copy_sim_prompts_to_trials(task_dir, Path(args.trials_dir))
@@ -644,18 +602,14 @@ async def run_single_task(task_name: str, tar_path: Path | None, args) -> None:
 
 
 def _write_timing(
-    trials_dir: Path,
-    task_name: str,
-    trial_elapsed: float,
-    gt_duration: float | None,
+    task_dir: Path, trials_dir: Path, task_name: str,
+    trial_elapsed: float, gt_duration: float | None,
 ):
     """Write timing.json into each trial directory for the task."""
     timing = {
         "trial_wall_clock_sec": round(trial_elapsed, 1),
         "gt_session_duration_sec": round(gt_duration, 1) if gt_duration else None,
-        "speedup": round(gt_duration / trial_elapsed, 2)
-        if gt_duration and trial_elapsed > 0
-        else None,
+        "speedup": round(gt_duration / trial_elapsed, 2) if gt_duration and trial_elapsed > 0 else None,
     }
     for trial in trials_dir.iterdir():
         if trial.is_dir() and trial.name.startswith(task_name):
@@ -672,7 +626,6 @@ def _copy_sim_prompts_to_trials(task_dir: Path, trials_dir: Path):
     we never have to remember to upload it separately.
     """
     import shutil
-
     src = task_dir / "user_simulation_prompt.md"
     if not src.exists():
         return
@@ -698,21 +651,11 @@ def _build_trajectories(task_dir: Path, trials_dir: Path):
     for trial in trials_dir.iterdir():
         if trial.is_dir() and trial.name.startswith(task_name):
             agent_dir = trial / "agent"
-            episodes = (
-                [
-                    d
-                    for d in agent_dir.iterdir()
-                    if d.is_dir() and d.name.startswith("episode-")
-                ]
-                if agent_dir.exists()
-                else []
-            )
+            episodes = [d for d in agent_dir.iterdir() if d.is_dir() and d.name.startswith("episode-")] if agent_dir.exists() else []
             if episodes:
                 subprocess.run(
                     [sys.executable, str(build_script), str(trial)],
-                    cwd=str(REPO_ROOT),
-                    timeout=60,
-                    check=False,
+                    cwd=str(REPO_ROOT), timeout=60, check=False,
                 )
 
 
@@ -739,18 +682,14 @@ def _auto_upload_traces():
     try:
         subprocess.run(
             [sys.executable, str(sanitize_script)],
-            cwd=str(REPO_ROOT),
-            timeout=60,
-            check=False,
+            cwd=str(REPO_ROOT), timeout=60, check=False,
         )
         subprocess.run(
             [sys.executable, str(upload_script)],
-            cwd=str(REPO_ROOT),
-            timeout=300,
-            check=False,
+            cwd=str(REPO_ROOT), timeout=300, check=False,
         )
         log.info("Traces uploaded successfully")
-    except (OSError, subprocess.SubprocessError) as e:
+    except Exception as e:
         log.warning("Auto-upload failed (non-fatal): %s", e)
 
 
@@ -778,16 +717,9 @@ async def run(args) -> None:
         # No task specified — run all docker images in env_path
         tasks = discover_tasks_from_env_path(args.env_path)
         if not tasks:
-            log.error(
-                "No tasks found. Specify --task or add docker tars to env_path: %s",
-                args.env_path,
-            )
+            log.error("No tasks found. Specify --task or add docker tars to env_path: %s", args.env_path)
             sys.exit(1)
-        log.info(
-            "No task specified — running all %d tasks from %s",
-            len(tasks),
-            args.env_path,
-        )
+        log.info("No task specified — running all %d tasks from %s", len(tasks), args.env_path)
         for task_name, tar_path in tasks:
             log.info("=" * 60)
             log.info("Running task: %s", task_name)
@@ -806,55 +738,33 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument(
-        "--config", default=None, help="Path to YAML config file (e.g. config.yaml)"
-    )
-    parser.add_argument(
-        "--task", default=None, help="Task name under tasks/ or tasks/raw/"
-    )
-    parser.add_argument(
-        "--model",
-        default=None,
-        help="Action agent model, e.g. gemini/gemini-3.1-pro-preview",
-    )
-    parser.add_argument(
-        "--user-model", default=None, help="User agent model (defaults to --model)"
-    )
-    parser.add_argument(
-        "--agent-type",
-        default=None,
-        choices=sorted(VALID_AGENT_TYPES),
-        help="Coding agent type (default: terminus). "
-        "'terminus' uses UserEnabledTerminus2 with in-process user sim. "
-        "'claude-code' uses Claude Code CLI with user sim via --resume. "
-        "'codex' uses Codex CLI with user sim via sequential re-runs. "
-        "Others use Harbor's installed CLI agents (no user sim).",
-    )
-    parser.add_argument(
-        "--env-type",
-        default=None,
-        choices=["docker", "e2b", "daytona", "modal", "gke"],
-        help="Environment type (default: docker). Use 'e2b' for cloud sandbox.",
-    )
-    parser.add_argument(
-        "--setup-timeout",
-        default=None,
-        type=float,
-        help="Agent setup timeout in seconds (default: 360). Increase for slow E2B installs.",
-    )
-    parser.add_argument(
-        "--agent-timeout",
-        default=None,
-        type=float,
-        help="Agent execution timeout in seconds (default: from task.toml, usually 1800). "
-        "Increase for slower open-source models.",
-    )
-    parser.add_argument(
-        "--trials-dir", default=None, help="Directory for trial results"
-    )
-    parser.add_argument(
-        "--keep", action="store_true", default=None, help="Keep container after run"
-    )
+    parser.add_argument("--config",     default=None,
+                        help="Path to YAML config file (e.g. config.yaml)")
+    parser.add_argument("--task",       default=None,
+                        help="Task name under tasks/ or tasks/raw/")
+    parser.add_argument("--model",      default=None,
+                        help="Action agent model, e.g. gemini/gemini-3.1-pro-preview")
+    parser.add_argument("--user-model", default=None,
+                        help="User agent model (defaults to --model)")
+    parser.add_argument("--agent-type", default=None,
+                        choices=sorted(VALID_AGENT_TYPES),
+                        help="Coding agent type (default: terminus). "
+                             "'terminus' uses UserEnabledTerminus2 with in-process user sim. "
+                             "'claude-code' uses Claude Code CLI with user sim via --resume. "
+                             "'codex' uses Codex CLI with user sim via sequential re-runs. "
+                             "Others use Harbor's installed CLI agents (no user sim).")
+    parser.add_argument("--env-type",   default=None,
+                        choices=["docker", "e2b", "daytona", "modal", "gke"],
+                        help="Environment type (default: docker). Use 'e2b' for cloud sandbox.")
+    parser.add_argument("--setup-timeout", default=None, type=float,
+                        help="Agent setup timeout in seconds (default: 360). Increase for slow E2B installs.")
+    parser.add_argument("--agent-timeout", default=None, type=float,
+                        help="Agent execution timeout in seconds (default: from task.toml, usually 1800). "
+                             "Increase for slower open-source models.")
+    parser.add_argument("--trials-dir", default=None,
+                        help="Directory for trial results")
+    parser.add_argument("--keep",       action="store_true", default=None,
+                        help="Keep container after run")
     cli = parser.parse_args()
 
     # Load config file first, then overlay CLI args (CLI wins)
@@ -865,26 +775,17 @@ def main():
 
     # Merge: CLI args override config values; fall back to hardcoded defaults
     class Args:
-        task = cli.task or cfg.get("task")  # None = run all from env_path
-        env_path = cfg.get("env_path", str(REPO_ROOT / "tasks" / "docker_images"))
-        model = cli.model or cfg.get("model", "gemini/gemini-3.1-pro-preview")
-        user_model = (
-            cli.user_model
-            or cfg.get("user_model")
-            or cfg.get("model")
-            or "gemini/gemini-3.1-pro-preview"
-        )
-        agent_type = cli.agent_type or cfg.get("agent_type", "terminus")
-        env_type = cli.env_type or cfg.get("env_type")  # None = docker (default)
-        setup_timeout = cli.setup_timeout or cfg.get(
-            "setup_timeout"
-        )  # None = default (360s)
-        agent_timeout = cli.agent_timeout or cfg.get(
-            "agent_timeout"
-        )  # None = from task.toml
-        trials_dir = cli.trials_dir or cfg.get("trials_dir", "trials")
-        keep = cli.keep or cfg.get("keep_container", False)
-        user_context_chars = cfg.get("user_context_chars", 3000)
+        task                  = cli.task       or cfg.get("task")  # None = run all from env_path
+        env_path              = cfg.get("env_path", str(REPO_ROOT / "tasks" / "docker_images"))
+        model                 = cli.model      or cfg.get("model",      "gemini/gemini-3.1-pro-preview")
+        user_model            = cli.user_model or cfg.get("user_model") or cfg.get("model") or "gemini/gemini-3.1-pro-preview"
+        agent_type            = cli.agent_type or cfg.get("agent_type", "terminus")
+        env_type              = cli.env_type   or cfg.get("env_type")  # None = docker (default)
+        setup_timeout         = cli.setup_timeout or cfg.get("setup_timeout")  # None = default (360s)
+        agent_timeout         = cli.agent_timeout or cfg.get("agent_timeout")  # None = from task.toml
+        trials_dir            = cli.trials_dir or cfg.get("trials_dir", "trials")
+        keep                  = cli.keep       or cfg.get("keep_container", False)
+        user_context_chars    = cfg.get("user_context_chars",    3000)
         call_user_on_completion = cfg.get("call_user_on_completion", True)
 
     asyncio.run(run(Args()))

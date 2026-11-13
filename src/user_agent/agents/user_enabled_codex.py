@@ -20,16 +20,17 @@ import logging
 import os
 import shlex
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
-from harbor.agents.base import BaseAgent
 from harbor.agents.installed.base import ExecInput
 from harbor.agents.installed.codex import Codex
+from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
-from harbor.llms.lite_llm import LiteLLM
 from harbor.models.agent.context import AgentContext
 from harbor.models.trial.paths import EnvironmentPaths
+from harbor.llms.lite_llm import LiteLLM
 
 from ..exec_helpers import TRIAL_BUDGET_SEC, exec_with_budget
 from ..repo_config import discover_repo_config_files
@@ -39,9 +40,7 @@ from ..user_agent import UserAgent, UserDecision
 log = logging.getLogger(__name__)
 
 _MAX_RESUME_TURNS = 15
-_MAX_CONSECUTIVE_NOOPS = (
-    4  # allow agent to continue N times without user input before stopping
-)
+_MAX_CONSECUTIVE_NOOPS = 4  # allow agent to continue N times without user input before stopping
 
 # NOTE: _INCREMENTAL_NOTICE removed for codex (was a port of CC's v0.5.2 fix —
 # see CHANGELOG). Reasoning: CC's per-turn cost is tiny (~seconds), so extra
@@ -55,18 +54,13 @@ _MAX_CONSECUTIVE_NOOPS = (
 # turns via `claude --resume`; codex has no resume so we manually reconstruct
 # state in the prompt. These caps balance "enough state for the model to
 # avoid re-exploring" against "small enough to fit + not blow PER_EXEC_CAP".
-_TOOL_CALL_TYPES = frozenset(
-    {
-        "command_execution",
-        "function_call",
-        "apply_patch",
-        "local_shell",
-    }
-)
-_TOOL_OUTPUT_CHAR_CAP = 500  # per single tool call
-_TOOL_HISTORY_TURN_CAP = 4000  # per turn (sum of tool-call entries)
-_TOOL_HISTORY_TURNS_KEPT = 3  # only inject last N turns of tool log
-_CUM_DIFF_CHAR_CAP = 20000  # cumulative-diff section in followup
+_TOOL_CALL_TYPES = frozenset({
+    "command_execution", "function_call", "apply_patch", "local_shell",
+})
+_TOOL_OUTPUT_CHAR_CAP = 500     # per single tool call
+_TOOL_HISTORY_TURN_CAP = 4000   # per turn (sum of tool-call entries)
+_TOOL_HISTORY_TURNS_KEPT = 3    # only inject last N turns of tool log
+_CUM_DIFF_CHAR_CAP = 20000      # cumulative-diff section in followup
 
 
 class UserEnabledCodex(BaseAgent):
@@ -108,11 +102,8 @@ class UserEnabledCodex(BaseAgent):
         # multi-turn tasks. caller can override via constructor kwarg.
         kwargs.pop("reasoning_effort", None)
         self._inner = Codex(
-            logs_dir=logs_dir,
-            model_name=model_name,
-            version=codex_version,
-            reasoning_effort=reasoning_effort,
-            **kwargs,
+            logs_dir=logs_dir, model_name=model_name,
+            version=codex_version, reasoning_effort=reasoning_effort, **kwargs,
         )
 
         self._sim_user = UserAgent(
@@ -198,7 +189,7 @@ class UserEnabledCodex(BaseAgent):
             item = obj.get("item") or {}
             if item.get("type") not in _TOOL_CALL_TYPES:
                 continue
-            cmd = item.get("command") or item.get("name") or ""
+            cmd = (item.get("command") or item.get("name") or "")
             if len(cmd) > 200:
                 cmd = cmd[:200] + "..."
             out = (item.get("aggregated_output") or item.get("output") or "").strip()
@@ -234,10 +225,8 @@ class UserEnabledCodex(BaseAgent):
         cum = self._last_cumulative_diff.strip()
         if cum:
             if len(cum) > _CUM_DIFF_CHAR_CAP:
-                cum = (
-                    cum[:_CUM_DIFF_CHAR_CAP]
-                    + f"\n... [cumulative diff truncated at {_CUM_DIFF_CHAR_CAP} chars] ..."
-                )
+                cum = (cum[:_CUM_DIFF_CHAR_CAP]
+                       + f"\n... [cumulative diff truncated at {_CUM_DIFF_CHAR_CAP} chars] ...")
             parts.append(
                 "\nCURRENT WORKSPACE STATE (cumulative diff vs original — "
                 "these changes are already on disk):\n" + cum
@@ -249,18 +238,13 @@ class UserEnabledCodex(BaseAgent):
             kept = self._tool_history[-_TOOL_HISTORY_TURNS_KEPT:]
             base = max(0, len(self._tool_history) - _TOOL_HISTORY_TURNS_KEPT)
             sections = [f"--- Turn {base + i} ---\n{t}" for i, t in enumerate(kept)]
-            parts.append(
-                "\nRECENT TOOL CALLS (commands you already ran):\n"
-                + "\n\n".join(sections)
-            )
+            parts.append("\nRECENT TOOL CALLS (commands you already ran):\n"
+                         + "\n\n".join(sections))
 
-        prior_user_msgs = [
-            e["content"] for e in self._conversation_history if e["role"] == "user"
-        ]
+        prior_user_msgs = [e["content"] for e in self._conversation_history
+                           if e["role"] == "user"]
         if prior_user_msgs:
-            msgs_str = "\n".join(
-                f"  {i + 1}. {m}" for i, m in enumerate(prior_user_msgs)
-            )
+            msgs_str = "\n".join(f"  {i+1}. {m}" for i, m in enumerate(prior_user_msgs))
             parts.append(f"\nPRIOR USER MESSAGES (in order):\n{msgs_str}")
 
         parts.append(f"\nLATEST USER MESSAGE:\n{user_message}")
@@ -395,9 +379,9 @@ class UserEnabledCodex(BaseAgent):
         """
         setup = (
             "mkdir -p /tmp/codex-secrets\n"
-            "cat >/tmp/codex-secrets/auth.json <<EOF\n"
+            'cat >/tmp/codex-secrets/auth.json <<EOF\n'
             '{\n  "OPENAI_API_KEY": "${OPENAI_API_KEY}"\n}\n'
-            "EOF\n"
+            'EOF\n'
             'mkdir -p "$CODEX_HOME"\n'
             'ln -sf /tmp/codex-secrets/auth.json "$CODEX_HOME/auth.json"\n'
         )
@@ -433,15 +417,12 @@ class UserEnabledCodex(BaseAgent):
         full = "\n".join(self._cumulative_output)
         if len(full) <= self._ctx_budget:
             return full
-        return full[-self._ctx_budget :]
+        return full[-self._ctx_budget:]
 
     # ── user simulation ──────────────────────────────────────────────
 
     async def _consult_user(
-        self,
-        observation: str,
-        turn: int,
-        completing: bool,
+        self, observation: str, turn: int, completing: bool,
         logging_dir: Path | None = None,
     ) -> UserDecision:
         now = time.monotonic()
@@ -451,10 +432,11 @@ class UserEnabledCodex(BaseAgent):
         decision = await self._sim_user.process(
             task_description=self._task_instruction,
             recent_trajectory=self._snapshot_recent_output(),
-            latest_observation=observation[: self._ctx_budget],
+            latest_observation=observation[:self._ctx_budget],
             latest_analysis=None,
             step_count=turn,
             is_completion_attempt=completing,
+            total_steps_so_far=turn,
             elapsed_sec=elapsed_sec,
             turn_duration_sec=turn_duration_sec,
             code_changes_diff=self._last_turn_diff,
@@ -484,39 +466,29 @@ class UserEnabledCodex(BaseAgent):
         )
         final_patch = self.logs_dir / "final.patch"
         try:
-            self._last_cumulative_diff = (
-                final_patch.read_text() if final_patch.exists() else ""
-            )
+            self._last_cumulative_diff = final_patch.read_text() if final_patch.exists() else ""
         except Exception as e:
-            log.debug(
-                "failed to read cumulative diff at turn %d: %s", turn, e, exc_info=True
-            )
+            log.debug("failed to read cumulative diff at turn %d: %s", turn, e)
             self._last_cumulative_diff = ""
 
     def _log_user_decision(
-        self,
-        logging_dir: Path | None,
-        turn: int,
-        decision: UserDecision,
-        completing: bool,
+        self, logging_dir: Path | None, turn: int,
+        decision: UserDecision, completing: bool,
     ):
         if logging_dir is None:
             return
         episode_dir = logging_dir / f"episode-{turn}"
         episode_dir.mkdir(parents=True, exist_ok=True)
         record = {
-            "timestamp": datetime.now(UTC).isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "turn": turn,
             "is_completion_attempt": completing,
             "action": decision.action,
             "has_message": decision.has_message,
             "content": decision.content,
-            "raw_response": decision.raw_response[:500]
-            if decision.raw_response
-            else "",
+            "raw_response": decision.raw_response[:500] if decision.raw_response else "",
             "cursor": self._sim_user._cursor,
-            "ground_truth_remaining": len(self._sim_user._ground_truth)
-            - self._sim_user._cursor,
+            "ground_truth_remaining": len(self._sim_user._ground_truth) - self._sim_user._cursor,
             "stats": self._sim_user.get_stats(),
         }
         path = episode_dir / "user_decision.json"
@@ -545,7 +517,7 @@ class UserEnabledCodex(BaseAgent):
         # We mirror the old setup+exec shape so the post-processing below
         # (OpenRouter model rename, host_auth_overlay injection) still works.
         commands = self._build_turn0_commands(instruction)
-        if self.model_name and self._is_openrouter():
+        if self._is_openrouter():
             full_model = self.model_name.split("/", 1)[1]  # e.g. "openai/gpt-5.5"
             bare_model = full_model.split("/")[-1]  # e.g. "gpt-5.5"
             for cmd in commands:
@@ -565,47 +537,34 @@ class UserEnabledCodex(BaseAgent):
         # thread state) instead of pay-per-token API key.
         host_auth_overlay_cmd = None
         if os.environ.get("CODEX_USE_HOST_AUTH") == "1":
-            host_auth_path = os.environ.get(
-                "CODEX_HOST_AUTH_JSON", str(Path.home() / ".codex" / "auth.json")
-            )
+            host_auth_path = os.environ.get("CODEX_HOST_AUTH_JSON",
+                                            str(Path.home() / ".codex" / "auth.json"))
             try:
                 auth_blob = Path(host_auth_path).read_text()
             except Exception as e:
-                log.warning(
-                    "CODEX_USE_HOST_AUTH=1 but cannot read %s: %s — skipping",
-                    host_auth_path,
-                    e,
-                    exc_info=True,
-                )
+                log.warning("CODEX_USE_HOST_AUTH=1 but cannot read %s: %s — skipping",
+                            host_auth_path, e)
             else:
                 # Use a delimiter unlikely to appear in JWTs (base64url ⊂ [A-Za-z0-9_-])
                 heredoc_marker = "HOST_AUTH_JSON_EOF"
                 host_auth_overlay_cmd = (
-                    f"cat > \"$CODEX_HOME/auth.json\" <<'{heredoc_marker}'\n"
-                    f"{auth_blob}\n"
-                    f"{heredoc_marker}\n"
+                    f'cat > "$CODEX_HOME/auth.json" <<\'{heredoc_marker}\'\n'
+                    f'{auth_blob}\n'
+                    f'{heredoc_marker}\n'
                     f'chmod 600 "$CODEX_HOME/auth.json"\n'
                 )
                 # Append to the setup command (first ExecInput is setup)
                 if commands:
-                    commands[0].command = (
-                        commands[0].command + "\n" + host_auth_overlay_cmd
-                    )
-                log.info(
-                    "CODEX_USE_HOST_AUTH=1: will overlay sandbox auth.json with host ChatGPT OAuth (auth_mode in host auth.json: %s)",
-                    "chatgpt"
-                    if '"auth_mode"' in auth_blob and '"chatgpt"' in auth_blob
-                    else "?",
-                )
+                    commands[0].command = commands[0].command + "\n" + host_auth_overlay_cmd
+                log.info("CODEX_USE_HOST_AUTH=1: will overlay sandbox auth.json with host ChatGPT OAuth (auth_mode in host auth.json: %s)",
+                         "chatgpt" if '"auth_mode"' in auth_blob and '"chatgpt"' in auth_blob else "?")
 
         turn0_timed_out = False
         turn0_stdout_parts: list[str] = []
         try:
             for i, exec_input in enumerate(commands):
                 result, timed_out = await exec_with_budget(
-                    environment,
-                    exec_input,
-                    start_time=self._start_time,
+                    environment, exec_input, start_time=self._start_time,
                 )
                 if result.stdout:
                     self._cumulative_output.append(result.stdout)
@@ -643,15 +602,10 @@ class UserEnabledCodex(BaseAgent):
             for output in self._cumulative_output:
                 if tid := self._parse_thread_id(output):
                     self._thread_id = tid
-                    log.info(
-                        "captured codex thread_id: %s (will use `codex exec resume` for turns 1+)",
-                        tid,
-                    )
+                    log.info("captured codex thread_id: %s (will use `codex exec resume` for turns 1+)", tid)
                     break
             if not self._thread_id:
-                log.info(
-                    "thread_id not found in turn-0 output; falling back to full re-issue"
-                )
+                log.info("thread_id not found in turn-0 output; falling back to full re-issue")
 
         # Record agent output in conversation history
         agent_output = self._snapshot_recent_output()
@@ -671,35 +625,23 @@ class UserEnabledCodex(BaseAgent):
             if elapsed > TRIAL_BUDGET_SEC:
                 log.warning(
                     "Trial budget exceeded (%.0fs > %ds) — stopping at turn %d",
-                    elapsed,
-                    TRIAL_BUDGET_SEC,
-                    turn,
+                    elapsed, TRIAL_BUDGET_SEC, turn,
                 )
                 break
             observation = self._snapshot_recent_output()
 
             decision = await self._consult_user(
-                observation,
-                turn,
-                completing=True,
-                logging_dir=self.logs_dir,
+                observation, turn, completing=True, logging_dir=self.logs_dir,
             )
 
             if not decision.has_message:
                 consecutive_noops += 1
                 if consecutive_noops >= _MAX_CONSECUTIVE_NOOPS:
-                    log.info(
-                        "User sim silent %d consecutive times at turn %d — ending",
-                        consecutive_noops,
-                        turn,
-                    )
+                    log.info("User sim silent %d consecutive times at turn %d — ending",
+                             consecutive_noops, turn)
                     break
-                log.info(
-                    "User sim no-op at turn %d (streak %d/%d) — resuming agent",
-                    turn,
-                    consecutive_noops,
-                    _MAX_CONSECUTIVE_NOOPS,
-                )
+                log.info("User sim no-op at turn %d (streak %d/%d) — resuming agent",
+                         turn, consecutive_noops, _MAX_CONSECUTIVE_NOOPS)
                 user_msg = "continue"
             else:
                 consecutive_noops = 0
@@ -709,17 +651,11 @@ class UserEnabledCodex(BaseAgent):
             self._turn_start_time = time.monotonic()
 
             if self._thread_id:
-                log.info(
-                    "Resuming codex thread %s with user message (turn %d)",
-                    self._thread_id,
-                    turn,
-                )
+                log.info("Resuming codex thread %s with user message (turn %d)",
+                         self._thread_id, turn)
                 rerun_commands = self._build_rerun_commands_resume(user_msg)
             else:
-                log.info(
-                    "Re-running codex with full history (turn %d) — thread_id unavailable",
-                    turn,
-                )
+                log.info("Re-running codex with full history (turn %d) — thread_id unavailable", turn)
                 followup = self._build_followup_instruction(user_msg)
                 rerun_commands = self._build_rerun_commands(followup)
 
@@ -728,9 +664,7 @@ class UserEnabledCodex(BaseAgent):
             try:
                 for j, exec_input in enumerate(rerun_commands):
                     result, timed_out = await exec_with_budget(
-                        environment,
-                        exec_input,
-                        start_time=self._start_time,
+                        environment, exec_input, start_time=self._start_time,
                     )
                     if result.stdout:
                         self._cumulative_output.append(result.stdout)
@@ -739,9 +673,7 @@ class UserEnabledCodex(BaseAgent):
                     command_dir = self.logs_dir / f"command-{turn}-{j}"
                     command_dir.mkdir(parents=True, exist_ok=True)
                     (command_dir / "command.txt").write_text(exec_input.command)
-                    (command_dir / "return-code.txt").write_text(
-                        str(result.return_code)
-                    )
+                    (command_dir / "return-code.txt").write_text(str(result.return_code))
                     if result.stdout:
                         (command_dir / "stdout.txt").write_text(result.stdout)
                     if result.stderr:
@@ -759,9 +691,7 @@ class UserEnabledCodex(BaseAgent):
                     )
 
             if turn_timed_out:
-                log.warning(
-                    "turn %d hit per-exec timeout — stopping multi-turn loop", turn
-                )
+                log.warning("turn %d hit per-exec timeout — stopping multi-turn loop", turn)
                 break
 
             # Record this turn's output — truncated, NOT raw. A single misbehaved
@@ -780,10 +710,10 @@ class UserEnabledCodex(BaseAgent):
         try:
             await self._capture_git_diff(environment, turn=999)
         except Exception as e:
-            log.debug("end-of-run patch capture failed: %s", e, exc_info=True)
+            log.debug("end-of-run patch capture failed: %s", e)
 
         # Post-run: build trajectory
         try:
             self._inner.populate_context_post_run(context)
         except Exception as e:
-            log.warning("Failed to populate context post-run: %s", e, exc_info=True)
+            log.warning("Failed to populate context post-run: %s", e)

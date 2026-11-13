@@ -24,21 +24,21 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from harbor.agents.base import BaseAgent
 from harbor.agents.installed.base import ExecInput
 from harbor.agents.installed.mini_swe_agent import MiniSweAgent
+from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
-from harbor.llms.lite_llm import LiteLLM
 from harbor.models.agent.context import AgentContext
-
-from proxies.litellm_proxy import launch_litellm_proxy, mask_proxied_model_name
+from harbor.llms.lite_llm import LiteLLM
 
 from ..exec_helpers import TRIAL_BUDGET_SEC, exec_with_budget
+from proxies.litellm_proxy import launch_litellm_proxy, mask_proxied_model_name
 from ..repo_config import discover_repo_config_files
 from ..repo_diff import capture_git_diff, tag_harbor_base
 from ..user_agent import UserAgent, UserDecision
@@ -46,9 +46,7 @@ from ..user_agent import UserAgent, UserDecision
 log = logging.getLogger(__name__)
 
 _MAX_RESUME_TURNS = 15
-_MAX_CONSECUTIVE_NOOPS = (
-    4  # allow agent to continue N times without user input before stopping
-)
+_MAX_CONSECUTIVE_NOOPS = 4  # allow agent to continue N times without user input before stopping
 
 # What of each tool call to surface to the user-sim in the trajectory snapshot.
 # Kept identical to user_enabled_opencode so both harnesses present the same
@@ -86,14 +84,13 @@ def _normalize_content(raw_content: Any) -> str:
         return "\n".join(parts)
     return str(raw_content)
 
-
 # Followup-prompt budget knobs. mini-swe-agent has no server-side state so we
 # manually reconstruct context every turn — caps balance "enough state to
 # avoid re-exploring" against "small enough to fit + not blow PER_EXEC_CAP".
-_TOOL_OUTPUT_CHAR_CAP = 500  # per single tool call
-_TOOL_HISTORY_TURN_CAP = 4000  # per turn (sum of tool-call entries)
-_TOOL_HISTORY_TURNS_KEPT = 3  # only inject last N turns of tool log
-_CUM_DIFF_CHAR_CAP = 20000  # cumulative-diff section in followup
+_TOOL_OUTPUT_CHAR_CAP = 500     # per single tool call
+_TOOL_HISTORY_TURN_CAP = 4000   # per turn (sum of tool-call entries)
+_TOOL_HISTORY_TURNS_KEPT = 3    # only inject last N turns of tool log
+_CUM_DIFF_CHAR_CAP = 20000      # cumulative-diff section in followup
 
 
 class UserEnabledMiniSweAgent(BaseAgent):
@@ -146,8 +143,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
         if self._using_proxied_provider:
             log.info(
                 "mini-swe-agent: masking model %r → %r for Harbor validator (proxy handles real routing)",
-                model_name,
-                inner_model_name,
+                model_name, inner_model_name,
             )
         super().__init__(logs_dir=logs_dir, model_name=inner_model_name, **kwargs)
 
@@ -165,11 +161,9 @@ class UserEnabledMiniSweAgent(BaseAgent):
         # pin "low"/"medium"/"high" explicitly when they want a sweep.
         kwargs.pop("reasoning_effort", None)
         self._inner = MiniSweAgent(
-            logs_dir=logs_dir,
-            model_name=inner_model_name,
+            logs_dir=logs_dir, model_name=inner_model_name,
             version=mswea_version,
-            reasoning_effort=reasoning_effort,
-            **kwargs,
+            reasoning_effort=reasoning_effort, **kwargs,
         )
 
         self._sim_user = UserAgent(
@@ -237,19 +231,14 @@ class UserEnabledMiniSweAgent(BaseAgent):
         host_auth_path = os.environ.get(
             "CODEX_HOST_AUTH_JSON", str(Path.home() / ".codex" / "auth.json")
         )
-        host_proxy_path = (
-            Path(__file__).parent.parent.parent / "proxies" / "oauth_proxy.py"
-        )
+        host_proxy_path = Path(__file__).parent.parent.parent / "proxies" / "oauth_proxy.py"
         if not Path(host_auth_path).exists():
-            log.warning(
-                "MSWEA_USE_CODEX_OAUTH=1 but %s not found — proxy not started",
-                host_auth_path,
-            )
+            log.warning("MSWEA_USE_CODEX_OAUTH=1 but %s not found — proxy not started",
+                        host_auth_path)
             return
         if not host_proxy_path.exists():
-            log.warning(
-                "oauth_proxy.py not found at %s — proxy not started", host_proxy_path
-            )
+            log.warning("oauth_proxy.py not found at %s — proxy not started",
+                        host_proxy_path)
             return
         # Stage in logs_dir so upload_file can see it, then upload + start.
         staged_auth = self.logs_dir / "codex-auth.json"
@@ -258,12 +247,10 @@ class UserEnabledMiniSweAgent(BaseAgent):
         staged_proxy.write_text(host_proxy_path.read_text())
 
         await environment.upload_file(
-            source_path=staged_auth,
-            target_path="/tmp/codex-auth.json",
+            source_path=staged_auth, target_path="/tmp/codex-auth.json",
         )
         await environment.upload_file(
-            source_path=staged_proxy,
-            target_path="/tmp/oauth_proxy.py",
+            source_path=staged_proxy, target_path="/tmp/oauth_proxy.py",
         )
         # mini-swe-agent install brings in aiohttp + httpx as litellm/openai
         # deps, BUT they land in uv's isolated tool venv
@@ -293,11 +280,8 @@ class UserEnabledMiniSweAgent(BaseAgent):
         )
         result = await environment.exec(command=start_cmd, timeout_sec=60)
         if result.return_code != 0:
-            log.warning(
-                "oauth_proxy start failed: rc=%s\n%s",
-                result.return_code,
-                (result.stderr or result.stdout or "")[-2000:],
-            )
+            log.warning("oauth_proxy start failed: rc=%s\n%s",
+                        result.return_code, (result.stderr or result.stdout)[-2000:])
         else:
             log.info("oauth_proxy launched in sandbox on 127.0.0.1:4220")
         # Stash a reference so cleanup_proxy_log can pull /tmp/oauth_proxy.log
@@ -320,13 +304,10 @@ class UserEnabledMiniSweAgent(BaseAgent):
             )
             log_dump = self.logs_dir / "oauth_proxy.log"
             log_dump.write_text(result.stdout or "(empty)")
-            log.info(
-                "oauth_proxy.log saved to %s (%d bytes)",
-                log_dump,
-                len(result.stdout or ""),
-            )
+            log.info("oauth_proxy.log saved to %s (%d bytes)",
+                     log_dump, len(result.stdout or ""))
         except Exception as e:
-            log.debug("failed to pull proxy log: %s", e, exc_info=True)
+            log.debug("failed to pull proxy log: %s", e)
 
     # ── tool-call extraction (from mini-swe-agent trajectory JSON) ────
 
@@ -394,7 +375,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
             role = msg.get("role")
             if role == "assistant":
                 for tc in msg.get("tool_calls") or []:
-                    fn = tc.get("function") or {}
+                    fn = (tc.get("function") or {})
                     name = fn.get("name", "?")
                     args = fn.get("arguments", "")
                     if len(args) > 200:
@@ -404,9 +385,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
                     if i + 1 < len(messages) and messages[i + 1].get("role") == "tool":
                         result = str(messages[i + 1].get("content") or "")
                         if len(result) > _TOOL_OUTPUT_CHAR_CAP:
-                            result = (
-                                "...[truncated]...\n" + result[-_TOOL_OUTPUT_CHAR_CAP:]
-                            )
+                            result = "...[truncated]...\n" + result[-_TOOL_OUTPUT_CHAR_CAP:]
                     entry = f"$ {name}({args})\n{result}"
                     if total + len(entry) > _TOOL_HISTORY_TURN_CAP:
                         out_lines.append("... [more tool calls elided] ...")
@@ -434,10 +413,8 @@ class UserEnabledMiniSweAgent(BaseAgent):
         cum = self._last_cumulative_diff.strip()
         if cum:
             if len(cum) > _CUM_DIFF_CHAR_CAP:
-                cum = (
-                    cum[:_CUM_DIFF_CHAR_CAP]
-                    + f"\n... [cumulative diff truncated at {_CUM_DIFF_CHAR_CAP} chars] ..."
-                )
+                cum = (cum[:_CUM_DIFF_CHAR_CAP]
+                       + f"\n... [cumulative diff truncated at {_CUM_DIFF_CHAR_CAP} chars] ...")
             parts.append(
                 "\nCURRENT WORKSPACE STATE (cumulative diff vs original — "
                 "these changes are already on disk):\n" + cum
@@ -449,18 +426,13 @@ class UserEnabledMiniSweAgent(BaseAgent):
             kept = self._tool_history[-_TOOL_HISTORY_TURNS_KEPT:]
             base = max(0, len(self._tool_history) - _TOOL_HISTORY_TURNS_KEPT)
             sections = [f"--- Turn {base + i} ---\n{t}" for i, t in enumerate(kept)]
-            parts.append(
-                "\nRECENT TOOL CALLS (commands you already ran):\n"
-                + "\n\n".join(sections)
-            )
+            parts.append("\nRECENT TOOL CALLS (commands you already ran):\n"
+                         + "\n\n".join(sections))
 
-        prior_user_msgs = [
-            e["content"] for e in self._conversation_history if e["role"] == "user"
-        ]
+        prior_user_msgs = [e["content"] for e in self._conversation_history
+                           if e["role"] == "user"]
         if prior_user_msgs:
-            msgs_str = "\n".join(
-                f"  {i + 1}. {m}" for i, m in enumerate(prior_user_msgs)
-            )
+            msgs_str = "\n".join(f"  {i+1}. {m}" for i, m in enumerate(prior_user_msgs))
             parts.append(f"\nPRIOR USER MESSAGES (in order):\n{msgs_str}")
 
         parts.append(f"\nLATEST USER MESSAGE:\n{user_message}")
@@ -483,7 +455,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
         full = "\n".join(self._cumulative_output)
         if len(full) <= self._ctx_budget:
             return full
-        return full[-self._ctx_budget :]
+        return full[-self._ctx_budget:]
 
     def _snapshot_latest_turn(self) -> tuple[str, str]:
         """Return (trajectory, observation) for the LATEST turn's mini-swe-agent
@@ -533,7 +505,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
                 if content.strip():
                     events.append(("text", step_id, content.strip()))
                 for tc in msg.get("tool_calls") or []:
-                    fn = tc.get("function") or {}
+                    fn = (tc.get("function") or {})
                     name = fn.get("name", "?")
                     args = fn.get("arguments", "")
                     if not isinstance(args, str):
@@ -576,19 +548,13 @@ class UserEnabledMiniSweAgent(BaseAgent):
                 if _SHOW_TOOL_RESULTS and result:
                     # 300-char tail keeps the conclusion/error without
                     # re-flooding the ctx_budget*2 trajectory cap.
-                    r = (
-                        result
-                        if len(result) <= 300
-                        else "…[truncated]…\n" + result[-300:]
-                    )
+                    r = result if len(result) <= 300 else "…[truncated]…\n" + result[-300:]
                     steps.append(f"[{sid}] result: {r}")
 
         trajectory = "\n".join(steps) if steps else "(no intermediate steps)"
         if len(trajectory) > self._ctx_budget * 2:
             # Keep tail — last steps matter more for "what just happened".
-            trajectory = (
-                "…[earlier steps elided]…\n" + trajectory[-self._ctx_budget * 2 :]
-            )
+            trajectory = "…[earlier steps elided]…\n" + trajectory[-self._ctx_budget * 2:]
 
         if last_text_idx is not None:
             sid, report = events[last_text_idx][1], events[last_text_idx][2]
@@ -620,11 +586,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
     # ── user simulation ──────────────────────────────────────────────
 
     async def _consult_user(
-        self,
-        trajectory: str,
-        observation: str,
-        turn: int,
-        completing: bool,
+        self, trajectory: str, observation: str, turn: int, completing: bool,
         logging_dir: Path | None = None,
     ) -> UserDecision:
         now = time.monotonic()
@@ -642,6 +604,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
             latest_analysis=None,
             step_count=turn,
             is_completion_attempt=completing,
+            total_steps_so_far=turn,
             elapsed_sec=elapsed_sec,
             turn_duration_sec=turn_duration_sec,
             code_changes_diff=self._last_turn_diff,
@@ -656,29 +619,23 @@ class UserEnabledMiniSweAgent(BaseAgent):
         return decision
 
     def _log_user_decision(
-        self,
-        logging_dir: Path | None,
-        turn: int,
-        decision: UserDecision,
-        completing: bool,
+        self, logging_dir: Path | None, turn: int,
+        decision: UserDecision, completing: bool,
     ):
         if logging_dir is None:
             return
         episode_dir = logging_dir / f"episode-{turn}"
         episode_dir.mkdir(parents=True, exist_ok=True)
         record = {
-            "timestamp": datetime.now(UTC).isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "turn": turn,
             "is_completion_attempt": completing,
             "action": decision.action,
             "has_message": decision.has_message,
             "content": decision.content,
-            "raw_response": decision.raw_response[:500]
-            if decision.raw_response
-            else "",
+            "raw_response": decision.raw_response[:500] if decision.raw_response else "",
             "cursor": self._sim_user._cursor,
-            "ground_truth_remaining": len(self._sim_user._ground_truth)
-            - self._sim_user._cursor,
+            "ground_truth_remaining": len(self._sim_user._ground_truth) - self._sim_user._cursor,
             "stats": self._sim_user.get_stats(),
         }
         path = episode_dir / "user_decision.json"
@@ -694,13 +651,9 @@ class UserEnabledMiniSweAgent(BaseAgent):
         )
         final_patch = self.logs_dir / "final.patch"
         try:
-            self._last_cumulative_diff = (
-                final_patch.read_text() if final_patch.exists() else ""
-            )
+            self._last_cumulative_diff = final_patch.read_text() if final_patch.exists() else ""
         except Exception as e:
-            log.debug(
-                "failed to read cumulative diff at turn %d: %s", turn, e, exc_info=True
-            )
+            log.debug("failed to read cumulative diff at turn %d: %s", turn, e)
             self._last_cumulative_diff = ""
 
     async def _extract_and_append_tool_history(self, environment, turn: int) -> None:
@@ -724,7 +677,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
             # Common in the wild: file doesn't exist yet (mini-swe-agent
             # crashed at config-load before writing trajectory). Don't fail
             # the whole turn over it — just record an empty tool log.
-            log.debug("trajectory pull failed at turn=%d: %s", turn, e, exc_info=True)
+            log.debug("trajectory pull failed at turn=%d: %s", turn, e)
             self._tool_history.append("(trajectory not yet written by mini-swe-agent)")
             return
         if not archive.exists() or archive.stat().st_size == 0:
@@ -756,9 +709,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
         try:
             for i, exec_input in enumerate(commands):
                 result, timed_out = await exec_with_budget(
-                    environment,
-                    exec_input,
-                    start_time=self._start_time,
+                    environment, exec_input, start_time=self._start_time,
                 )
                 if result.stdout:
                     self._cumulative_output.append(result.stdout)
@@ -794,36 +745,23 @@ class UserEnabledMiniSweAgent(BaseAgent):
             if elapsed > TRIAL_BUDGET_SEC:
                 log.warning(
                     "Trial budget exceeded (%.0fs > %ds) — stopping at turn %d",
-                    elapsed,
-                    TRIAL_BUDGET_SEC,
-                    turn,
+                    elapsed, TRIAL_BUDGET_SEC, turn,
                 )
                 break
             trajectory, observation = self._snapshot_latest_turn()
 
             decision = await self._consult_user(
-                trajectory,
-                observation,
-                turn,
-                completing=True,
-                logging_dir=self.logs_dir,
+                trajectory, observation, turn, completing=True, logging_dir=self.logs_dir,
             )
 
             if not decision.has_message:
                 consecutive_noops += 1
                 if consecutive_noops >= _MAX_CONSECUTIVE_NOOPS:
-                    log.info(
-                        "User sim silent %d consecutive times at turn %d — ending",
-                        consecutive_noops,
-                        turn,
-                    )
+                    log.info("User sim silent %d consecutive times at turn %d — ending",
+                             consecutive_noops, turn)
                     break
-                log.info(
-                    "User sim no-op at turn %d (streak %d/%d) — resuming agent",
-                    turn,
-                    consecutive_noops,
-                    _MAX_CONSECUTIVE_NOOPS,
-                )
+                log.info("User sim no-op at turn %d (streak %d/%d) — resuming agent",
+                         turn, consecutive_noops, _MAX_CONSECUTIVE_NOOPS)
                 user_msg = "continue"
             else:
                 consecutive_noops = 0
@@ -840,9 +778,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
             try:
                 for j, exec_input in enumerate(rerun_commands):
                     result, timed_out = await exec_with_budget(
-                        environment,
-                        exec_input,
-                        start_time=self._start_time,
+                        environment, exec_input, start_time=self._start_time,
                     )
                     if result.stdout:
                         self._cumulative_output.append(result.stdout)
@@ -850,9 +786,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
                     command_dir = self.logs_dir / f"command-{turn}-{j}"
                     command_dir.mkdir(parents=True, exist_ok=True)
                     (command_dir / "command.txt").write_text(exec_input.command)
-                    (command_dir / "return-code.txt").write_text(
-                        str(result.return_code)
-                    )
+                    (command_dir / "return-code.txt").write_text(str(result.return_code))
                     if result.stdout:
                         (command_dir / "stdout.txt").write_text(result.stdout)
                     if result.stderr:
@@ -865,9 +799,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
                 await self._extract_and_append_tool_history(environment, turn=turn)
 
             if turn_timed_out:
-                log.warning(
-                    "turn %d hit per-exec timeout — stopping multi-turn loop", turn
-                )
+                log.warning("turn %d hit per-exec timeout — stopping multi-turn loop", turn)
                 break
 
             # Record this turn's output (snapshot, not raw) so subsequent
@@ -880,7 +812,7 @@ class UserEnabledMiniSweAgent(BaseAgent):
         try:
             await self._capture_git_diff(environment, turn=999)
         except Exception as e:
-            log.debug("end-of-run patch capture failed: %s", e, exc_info=True)
+            log.debug("end-of-run patch capture failed: %s", e)
 
         # Pull oauth_proxy log back if it was launched
         await self._flush_proxy_log()
@@ -889,4 +821,4 @@ class UserEnabledMiniSweAgent(BaseAgent):
         try:
             self._inner.populate_context_post_run(context)
         except Exception as e:
-            log.warning("Failed to populate context post-run: %s", e, exc_info=True)
+            log.warning("Failed to populate context post-run: %s", e)

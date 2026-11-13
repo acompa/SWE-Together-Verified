@@ -37,7 +37,6 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import TypedDict
 
 # Ensure src/ and harbor/ are importable
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -57,18 +56,20 @@ from eval_infra_sentinel import (
 
 # Import shared utilities from runner.py
 from runner import (
-    _ARK_BASE_URL,
-    _DEEPSEEK_BASE_URL,
-    _FIREWORKS_BASE_URL,
-    _GLM_BASE_URL,
-    _GLMD_BASE_URL,
-    _MINIMAX_BASE_URL,
-    _OPENROUTER_BASE_URL,
-    _compute_message_guidance,
+    resolve_model,
     load_analysis,
     load_user_messages,
-    resolve_model,
+    _compute_message_guidance,
     resolve_task_dir,
+    REPO_ROOT as RUNNER_REPO_ROOT,
+    _CHUTES_BASE_URL,
+    _OPENROUTER_BASE_URL,
+    _FIREWORKS_BASE_URL,
+    _GLM_BASE_URL,
+    _MINIMAX_BASE_URL,
+    _ARK_BASE_URL,
+    _GLMD_BASE_URL,
+    _DEEPSEEK_BASE_URL,
 )
 
 logging.basicConfig(
@@ -90,9 +91,7 @@ if _env_path.exists():
 
 AGENT_IMPORT_PATH = "user_agent.agents.user_enabled_claude_code:UserEnabledClaudeCode"
 CODEX_AGENT_IMPORT_PATH = "user_agent.agents.user_enabled_codex:UserEnabledCodex"
-MINI_SWE_AGENT_IMPORT_PATH = (
-    "user_agent.agents.user_enabled_mini_swe_agent:UserEnabledMiniSweAgent"
-)
+MINI_SWE_AGENT_IMPORT_PATH = "user_agent.agents.user_enabled_mini_swe_agent:UserEnabledMiniSweAgent"
 OPENCODE_IMPORT_PATH = "user_agent.agents.user_enabled_opencode:UserEnabledOpenCode"
 
 # Env vars the codex wrapper inspects on the host — forwarded into the trial's
@@ -104,18 +103,15 @@ OPENCODE_IMPORT_PATH = "user_agent.agents.user_enabled_opencode:UserEnabledOpenC
 # (codex_version kwarg, default "0.133.0") — passed straight to Codex.install
 # as `npm install -g @openai/codex@<version>`.
 _CODEX_FORWARDED_HOST_ENV = (
-    "CODEX_USE_HOST_AUTH",
-    "CODEX_HOST_AUTH_JSON",
-    "CODEX_USE_RESUME",
-    "OPENAI_BASE_URL",
+    "CODEX_USE_HOST_AUTH", "CODEX_HOST_AUTH_JSON",
+    "CODEX_USE_RESUME", "OPENAI_BASE_URL",
 )
 
 
 def get_all_tasks() -> list[str]:
     tasks_dir = REPO_ROOT / "tasks"
     candidates = sorted(
-        d
-        for d in tasks_dir.iterdir()
+        d for d in tasks_dir.iterdir()
         if d.is_dir() and (d / "task.toml").exists() and (d / "instruction.md").exists()
     )
     runnable = []
@@ -126,11 +122,9 @@ def get_all_tasks() -> list[str]:
         else:
             skipped.append(d.name)
     if skipped:
-        log.warning(
-            "Skipping %d tasks missing tests/test.sh: %s",
-            len(skipped),
-            ", ".join(skipped[:5]) + (" ..." if len(skipped) > 5 else ""),
-        )
+        log.warning("Skipping %d tasks missing tests/test.sh: %s",
+                    len(skipped),
+                    ", ".join(skipped[:5]) + (" ..." if len(skipped) > 5 else ""))
     return runnable
 
 
@@ -166,16 +160,14 @@ def is_task_completed(task_name: str, trials_dir: Path) -> bool:
         if verdict.status == "infra_failed":
             log.info(
                 "Re-running %s: trial %s flagged infra_failed (%s)",
-                task_name,
-                d.name,
-                verdict.reason,
+                task_name, d.name, verdict.reason,
             )
             continue
         return True
     return False
 
 
-def build_agent_env(model_arg: str, action_key: str) -> dict[str, str]:
+def build_agent_env(model_arg: str, action_model: str, action_key: str) -> dict[str, str]:
     """Build the agent environment variables for proxy/provider routing.
 
     Returns a dict that goes into AgentConfig.env → agent's extra_env →
@@ -191,9 +183,7 @@ def build_agent_env(model_arg: str, action_key: str) -> dict[str, str]:
         # env var and routes via Authorization: Bearer + the oauth beta header.
         # Same auth path as eval/correctness/sandbox.py uses for the judge.
         oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
-        if action_key.startswith("sk-ant-oat01-") or oauth_token.startswith(
-            "sk-ant-oat01-"
-        ):
+        if action_key.startswith("sk-ant-oat01-") or oauth_token.startswith("sk-ant-oat01-"):
             env["CLAUDE_CODE_OAUTH_TOKEN"] = oauth_token or action_key
         else:
             env["ANTHROPIC_API_KEY"] = action_key
@@ -210,36 +200,34 @@ def build_agent_env(model_arg: str, action_key: str) -> dict[str, str]:
     if provider == "openrouter":
         or_model = model_arg.split("/", 1)[1]
         or_key = action_key
-        env.update(
-            {
-                "ANTHROPIC_API_KEY": "sk-litellm-local",
-                "ANTHROPIC_AUTH_TOKEN": "sk-litellm-local",
-                "ANTHROPIC_BASE_URL": "http://localhost:4210",
-                "ANTHROPIC_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_SMALL_FAST_MODEL": "claude-sonnet-4-6",
-                "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-4-6",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
-                "API_TIMEOUT_MS": "6000000",
-                # [v042] Cap output tokens. Some OR upstreams (DeepInfra, Mara,
-                # Inceptron) report context_length=204800 with max_tokens=128000
-                # reserved for output → only 76800 left for input + tool defs +
-                # context. Capping output to 32000 leaves ~170k for input, which
-                # fits Claude Code's typical prompt for these tasks.
-                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32000",
-                "LITELLM_PROXY_MODEL": or_model,
-                "LITELLM_PROXY_PORT": "4210",
-                "OPENROUTER_API_KEY": or_key,
-                # Proxy's _build_request uses FALLBACK_KEY for OR Bearer auth on
-                # the is_or=True branch — that branch fires for OR-as-primary too,
-                # not just OR-as-fallback. Without this, OR-primary requests ship
-                # `Authorization: Bearer ` (empty) and get 401'd.
-                "PROXY_FALLBACK_KEY": or_key,
-            }
-        )
+        env.update({
+            "ANTHROPIC_API_KEY": "sk-litellm-local",
+            "ANTHROPIC_AUTH_TOKEN": "sk-litellm-local",
+            "ANTHROPIC_BASE_URL": "http://localhost:4210",
+            "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_SMALL_FAST_MODEL": "claude-sonnet-4-6",
+            "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-4-6",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+            "API_TIMEOUT_MS": "6000000",
+            # [v042] Cap output tokens. Some OR upstreams (DeepInfra, Mara,
+            # Inceptron) report context_length=204800 with max_tokens=128000
+            # reserved for output → only 76800 left for input + tool defs +
+            # context. Capping output to 32000 leaves ~170k for input, which
+            # fits Claude Code's typical prompt for these tasks.
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32000",
+            "LITELLM_PROXY_MODEL": or_model,
+            "LITELLM_PROXY_PORT": "4210",
+            "OPENROUTER_API_KEY": or_key,
+            # Proxy's _build_request uses FALLBACK_KEY for OR Bearer auth on
+            # the is_or=True branch — that branch fires for OR-as-primary too,
+            # not just OR-as-fallback. Without this, OR-primary requests ship
+            # `Authorization: Bearer ` (empty) and get 401'd.
+            "PROXY_FALLBACK_KEY": or_key,
+        })
         # CC adaptive-thinking effort: previously only forwarded on the direct
         # Anthropic branch (above), so CC + OR + Opus ran with thinking off by
         # default. Bug surfaced 2026-06-06 alongside the opencode_opus
@@ -256,56 +244,52 @@ def build_agent_env(model_arg: str, action_key: str) -> dict[str, str]:
         fw_model = model_arg.split("/", 1)[1]
         # Fireworks-only — NO OpenRouter fallback. We measure firepass-served
         # kimi-k2.5-turbo specifically, not what OR happens to route us to.
-        env.update(
-            {
-                "ANTHROPIC_API_KEY": "sk-proxy-local",
-                "ANTHROPIC_AUTH_TOKEN": "sk-proxy-local",
-                "ANTHROPIC_BASE_URL": "http://localhost:4210",
-                "ANTHROPIC_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_SMALL_FAST_MODEL": "claude-sonnet-4-6",
-                "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-4-6",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
-                "API_TIMEOUT_MS": "6000000",
-                "LITELLM_PROXY_MODEL": fw_model,
-                "LITELLM_PROXY_PORT": "4210",
-                "PROXY_TARGET_URL": _FIREWORKS_BASE_URL,
-                "PROXY_API_KEY": action_key,
-                # No fallback. If Fireworks 429s, the trial fails — we'd rather
-                # have a clean fireworks-only signal than mixed data with OR.
-            }
-        )
+        env.update({
+            "ANTHROPIC_API_KEY": "sk-proxy-local",
+            "ANTHROPIC_AUTH_TOKEN": "sk-proxy-local",
+            "ANTHROPIC_BASE_URL": "http://localhost:4210",
+            "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_SMALL_FAST_MODEL": "claude-sonnet-4-6",
+            "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-4-6",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+            "API_TIMEOUT_MS": "6000000",
+            "LITELLM_PROXY_MODEL": fw_model,
+            "LITELLM_PROXY_PORT": "4210",
+            "PROXY_TARGET_URL": _FIREWORKS_BASE_URL,
+            "PROXY_API_KEY": action_key,
+            # No fallback. If Fireworks 429s, the trial fails — we'd rather
+            # have a clean fireworks-only signal than mixed data with OR.
+        })
         return env
 
     if provider == "glm":
         glm_model = model_arg.split("/", 1)[1]
         or_key = os.environ.get("OPENROUTER_API_KEY", "")
-        env.update(
-            {
-                "ANTHROPIC_API_KEY": "sk-proxy-local",
-                "ANTHROPIC_AUTH_TOKEN": "sk-proxy-local",
-                "ANTHROPIC_BASE_URL": "http://localhost:4210",
-                "ANTHROPIC_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-4-6",
-                "ANTHROPIC_SMALL_FAST_MODEL": "claude-sonnet-4-6",
-                "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-4-6",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
-                "API_TIMEOUT_MS": "6000000",
-                "LITELLM_PROXY_MODEL": glm_model,
-                "LITELLM_PROXY_PORT": "4210",
-                "PROXY_TARGET_URL": _GLM_BASE_URL,
-                "PROXY_API_KEY": action_key,
-                "PROXY_FALLBACK_URL": _OPENROUTER_BASE_URL,
-                "PROXY_FALLBACK_KEY": or_key,
-                "PROXY_FALLBACK_MODEL": f"z-ai/{glm_model}",
-            }
-        )
+        env.update({
+            "ANTHROPIC_API_KEY": "sk-proxy-local",
+            "ANTHROPIC_AUTH_TOKEN": "sk-proxy-local",
+            "ANTHROPIC_BASE_URL": "http://localhost:4210",
+            "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_SMALL_FAST_MODEL": "claude-sonnet-4-6",
+            "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-4-6",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+            "API_TIMEOUT_MS": "6000000",
+            "LITELLM_PROXY_MODEL": glm_model,
+            "LITELLM_PROXY_PORT": "4210",
+            "PROXY_TARGET_URL": _GLM_BASE_URL,
+            "PROXY_API_KEY": action_key,
+            "PROXY_FALLBACK_URL": _OPENROUTER_BASE_URL,
+            "PROXY_FALLBACK_KEY": or_key,
+            "PROXY_FALLBACK_MODEL": f"z-ai/{glm_model}",
+        })
         return env
 
     # Direct-provider proxy template. All three (ark, glmd, minimaxd) route via
@@ -409,7 +393,7 @@ def build_trial_config(
     guidance_note = (
         f"\n\n## Message Guidance (auto-generated)\n"
         f"The real user sent {gt_count} messages in the original session. "
-        f"Aim for **{msg_low}\u2013{msg_high} messages** total. "
+        f"Aim for **{msg_low}–{msg_high} messages** total. "
         f"This is a soft target — send fewer if the agent handles everything "
         f"well, send more if it needs correction. Do NOT treat any cap in "
         f"the session analysis above as a hard limit; use this range instead.\n\n"
@@ -457,11 +441,9 @@ def build_trial_config(
     # (LiteLLM proxy OR direct Anthropic-compatible endpoint), lie to Harbor
     # and say "claude-sonnet-4-6" — the backend maps it to the real model.
     harbor_model = action_model
-    if agent_env.get("LITELLM_PROXY_MODEL") or agent_env.get("ANTHROPIC_BASE_URL") in (
-        _ARK_BASE_URL,
-        _MINIMAX_BASE_URL,
-        _GLMD_BASE_URL,
-    ):
+    if agent_env.get("LITELLM_PROXY_MODEL"):
+        harbor_model = "claude-sonnet-4-6"
+    elif agent_env.get("ANTHROPIC_BASE_URL") in (_ARK_BASE_URL, _MINIMAX_BASE_URL, _GLMD_BASE_URL):
         harbor_model = "claude-sonnet-4-6"
 
     if agent_type == "codex":
@@ -471,9 +453,7 @@ def build_trial_config(
         # remapping or ANTHROPIC_*_MODEL aliases apply. Drop them all so the
         # in-sandbox codex sees a clean env.
         import_path = CODEX_AGENT_IMPORT_PATH
-        harbor_model = (
-            action_model  # pass model as-is, codex wrapper strips provider prefix
-        )
+        harbor_model = action_model  # pass model as-is, codex wrapper strips provider prefix
         # `version: "2.1.108"` in user_sim_kwargs pins the ClaudeCode CLI; it
         # has no meaning for codex. Drop it so UserEnabledCodex's own
         # `codex_version` default (0.133.0, set in its __init__) takes effect.
@@ -483,12 +463,9 @@ def build_trial_config(
         user_sim_kwargs.pop("version", None)
         # Strip claude_code-only env vars but KEEP codex-relevant ones
         codex_env = {
-            k: v
-            for k, v in agent_env.items()
-            if not k.startswith("ANTHROPIC_")
-            and not k.startswith("CLAUDE_CODE_")
-            and not k.startswith("LITELLM_")
-            and not k.startswith("PROXY_")
+            k: v for k, v in agent_env.items()
+            if not k.startswith("ANTHROPIC_") and not k.startswith("CLAUDE_CODE_")
+               and not k.startswith("LITELLM_") and not k.startswith("PROXY_")
         }
         # Forward host-side CODEX_* env vars (wrapper reads them at trial start)
         for var in _CODEX_FORWARDED_HOST_ENV:
@@ -508,27 +485,18 @@ def build_trial_config(
         if reasoning_effort:
             user_sim_kwargs["reasoning_effort"] = reasoning_effort
         mswe_env = {
-            k: v
-            for k, v in agent_env.items()
-            if not k.startswith("ANTHROPIC_")
-            and not k.startswith("CLAUDE_CODE_")
-            and not k.startswith("LITELLM_")
-            and not k.startswith("PROXY_")
+            k: v for k, v in agent_env.items()
+            if not k.startswith("ANTHROPIC_") and not k.startswith("CLAUDE_CODE_")
+               and not k.startswith("LITELLM_") and not k.startswith("PROXY_")
         }
         # Forward whichever vendor key matches the LiteLLM provider prefix.
         # mini-swe-agent picks it up via `get_api_key_var_names_from_model_name`.
-        for var in (
-            "OPENAI_API_KEY",
-            "OPENROUTER_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "GEMINI_API_KEY",
-            "OPENAI_BASE_URL",
-            # OAuth-proxy path: wrapper launches a localhost proxy
-            # inside the sandbox that fronts ChatGPT subscription auth.
-            "MSWEA_USE_CODEX_OAUTH",
-            "CODEX_HOST_AUTH_JSON",
-        ):
+        for var in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY",
+                    "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+                    "OPENAI_BASE_URL",
+                    # OAuth-proxy path: wrapper launches a localhost proxy
+                    # inside the sandbox that fronts ChatGPT subscription auth.
+                    "MSWEA_USE_CODEX_OAUTH", "CODEX_HOST_AUTH_JSON"):
             if v := os.environ.get(var):
                 mswe_env[var] = v
         agent_env_final = mswe_env
@@ -544,37 +512,23 @@ def build_trial_config(
         if reasoning_effort:
             user_sim_kwargs["reasoning_effort"] = reasoning_effort
         opencode_env = {
-            k: v
-            for k, v in agent_env.items()
-            if not k.startswith("ANTHROPIC_")
-            and not k.startswith("CLAUDE_CODE_")
-            and not k.startswith("LITELLM_")
-            and not k.startswith("PROXY_")
+            k: v for k, v in agent_env.items()
+            if not k.startswith("ANTHROPIC_") and not k.startswith("CLAUDE_CODE_")
+               and not k.startswith("LITELLM_") and not k.startswith("PROXY_")
         }
         # Forward the provider-specific keys OpenCode (Harbor wrapper) reads.
         # The provider/model split happens in OpenCode.create_run_agent_commands.
-        for var in (
-            "OPENAI_API_KEY",
-            "OPENROUTER_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "GEMINI_API_KEY",
-            "GOOGLE_GENERATIVE_AI_API_KEY",
-            "GROQ_API_KEY",
-            "MISTRAL_API_KEY",
-            "XAI_API_KEY",
-            "GITHUB_TOKEN",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_REGION",
-            # OAuth proxy path (same as mini-swe-agent): wrapper
-            # launches a localhost ChatGPT-OAuth proxy in the
-            # sandbox; OpenCode's openai provider routes via
-            # OPENAI_BASE_URL=http://127.0.0.1:4220/v1.
-            "OPENAI_BASE_URL",
-            "MSWEA_USE_CODEX_OAUTH",
-            "CODEX_HOST_AUTH_JSON",
-        ):
+        for var in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY",
+                    "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+                    "GOOGLE_GENERATIVE_AI_API_KEY", "GROQ_API_KEY",
+                    "MISTRAL_API_KEY", "XAI_API_KEY", "GITHUB_TOKEN",
+                    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION",
+                    # OAuth proxy path (same as mini-swe-agent): wrapper
+                    # launches a localhost ChatGPT-OAuth proxy in the
+                    # sandbox; OpenCode's openai provider routes via
+                    # OPENAI_BASE_URL=http://127.0.0.1:4220/v1.
+                    "OPENAI_BASE_URL", "MSWEA_USE_CODEX_OAUTH",
+                    "CODEX_HOST_AUTH_JSON"):
             if v := os.environ.get(var):
                 opencode_env[var] = v
         agent_env_final = opencode_env
@@ -588,7 +542,6 @@ def build_trial_config(
     # Used by PR #212 to gate WebFetch on the 4 lite70 tasks whose user-sim
     # points at a leaky GitHub PR/issue page.
     import tomllib
-
     task_toml_path = task_dir / "task.toml"
     if task_toml_path.exists():
         with open(task_toml_path, "rb") as _f:
@@ -618,7 +571,6 @@ def build_trial_config(
 def _copy_sim_prompts(task_names: list[str], trials_dir: Path):
     """Copy user_simulation_prompt.md into each trial dir for the viewer."""
     import shutil
-
     copied = 0
     for task_name in task_names:
         task_dir = resolve_task_dir(task_name)
@@ -649,11 +601,7 @@ def _build_trajectories(trials_dir: Path):
     log.info("Building trajectory.json files...")
     result = _sp.run(
         [sys.executable, str(build_script), "--all", "--trials-dir", str(trials_dir)],
-        cwd=str(REPO_ROOT),
-        timeout=120,
-        capture_output=True,
-        text=True,
-        check=False,
+        cwd=str(REPO_ROOT), timeout=120, capture_output=True, text=True,
     )
     if result.stdout:
         for line in result.stdout.strip().split("\n"):
@@ -700,6 +648,7 @@ def _sanitize_and_upload(trials_dir: Path):
 
     scripts_dir = REPO_ROOT / "scripts"
     sanitize_script = scripts_dir / "sanitize_traces.py"
+    upload_script = scripts_dir / "upload_traces.py"
     # Resolve a usable python3: prefer the same interpreter we're already running
     # (works whether we were invoked from the main repo or a worktree without its
     # own .venv); fall back to REPO_ROOT/.venv for backward compat with hosts that
@@ -719,12 +668,8 @@ def _sanitize_and_upload(trials_dir: Path):
     # OR API keys + ANTHROPIC_AUTH_TOKEN leaked unredacted into 1755 files.
     if sanitize_script.exists():
         log.info("Sanitizing traces in %s ...", trials_dir)
-        _sp.run(
-            [python_bin, str(sanitize_script), "--trials-dir", str(trials_dir)],
-            cwd=str(REPO_ROOT),
-            timeout=600,
-            check=False,
-        )
+        _sp.run([python_bin, str(sanitize_script), "--trials-dir", str(trials_dir)],
+                cwd=str(REPO_ROOT), timeout=600, check=False)
 
     # Upload — the existing script only checks trials/, so we upload manually
     endpoint = os.environ.get("BUCKET_ENDPOINT", "")
@@ -737,13 +682,8 @@ def _sanitize_and_upload(trials_dir: Path):
     log.info("Uploading traces from %s to S3...", trials_dir)
     try:
         import boto3
-
-        s3 = boto3.client(
-            "s3",
-            endpoint_url=endpoint,
-            aws_access_key_id=access_key,
-            aws_secret_access_key=secret_key,
-        )
+        s3 = boto3.client("s3", endpoint_url=endpoint,
+                          aws_access_key_id=access_key, aws_secret_access_key=secret_key)
         uploaded = 0
         skipped = 0
         for path in sorted(trials_dir.rglob("*")):
@@ -758,54 +698,12 @@ def _sanitize_and_upload(trials_dir: Path):
                     skipped += 1
                     continue
             except Exception:
-                # Missing object or failed HEAD: fall through and upload.
-                log.debug("head_object failed for %s", key, exc_info=True)
+                pass
             s3.upload_file(str(path), bucket, key)
             uploaded += 1
         log.info("Traces uploaded: %d new, %d skipped", uploaded, skipped)
     except Exception as e:
-        log.warning("Trace upload failed (non-fatal): %s", e, exc_info=True)
-
-
-def _git_metadata() -> tuple[str, str, str]:
-    """Return (sha, exact tag or "untagged", "clean"/"dirty") for REPO_ROOT."""
-    import subprocess as _sp
-
-    git_sha = _sp.run(
-        ["git", "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        cwd=str(REPO_ROOT),
-        check=False,
-    ).stdout.strip()
-    git_tag = (
-        _sp.run(
-            ["git", "describe", "--tags", "--exact-match"],
-            capture_output=True,
-            text=True,
-            cwd=str(REPO_ROOT),
-            check=False,
-        ).stdout.strip()
-        or "untagged"
-    )
-    git_dirty = (
-        "clean"
-        if _sp.run(
-            ["git", "diff", "--quiet"], cwd=str(REPO_ROOT), check=False
-        ).returncode
-        == 0
-        else "dirty"
-    )
-    return git_sha, git_tag, git_dirty
-
-
-class _ResultStat(TypedDict):
-    task: str
-    trial: str
-    reward: float | None
-    interventions: int
-    actions: list[str]
-    error: str | None
+        log.warning("Trace upload failed (non-fatal): %s", e)
 
 
 async def main():
@@ -813,62 +711,34 @@ async def main():
         description="In-process batch eval using Harbor's LocalOrchestrator",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
-        "--model",
-        required=True,
-        help="Action agent model (e.g., anthropic/claude-opus-4-6)",
-    )
+    parser.add_argument("--model", required=True, help="Action agent model (e.g., anthropic/claude-opus-4-6)")
     # Default to direct Gemini (matches config.yaml + runner.py + the v0.4.4
     # DS-Flash / DS-Pro production manifests). The OpenRouter route works too,
     # pass --user-model openrouter/google/gemini-3.1-pro-preview if needed,
     # but the default OR token has been flaky (401 "User not found").
-    parser.add_argument(
-        "--user-model", default="gemini/gemini-3.1-pro-preview", help="User sim model"
-    )
+    parser.add_argument("--user-model", default="gemini/gemini-3.1-pro-preview", help="User sim model")
     parser.add_argument("--tag", required=True, help="Short tag for this run")
-    parser.add_argument(
-        "--workers", type=int, default=20, help="Max concurrent trials (default: 20)"
-    )
-    parser.add_argument(
-        "--env-type", default=None, help="Environment: docker, e2b, etc."
-    )
-    parser.add_argument(
-        "--agent-type",
-        default="claude-code",
-        choices=["claude-code", "codex", "mini-swe-agent", "opencode"],
-        help="Coding agent type. Default claude-code. Use 'codex' for "
-        "user_enabled_codex (gpt-5.x via OAuth/OpenAI direct or OR).",
-    )
-    parser.add_argument(
-        "--agent-timeout", type=int, default=None, help="Agent timeout in seconds"
-    )
-    parser.add_argument(
-        "--reasoning-effort",
-        default=None,
-        choices=["low", "medium", "high"],
-        help="Reasoning effort for mini-swe-agent: routes through "
-        "extra_body.reasoning_effort; LiteLLM maps to provider "
-        "(OpenAI/ChatGPT: reasoning.effort; Anthropic: "
-        "thinking.budget_tokens low=1024/med=4096/high=16384). "
-        "DeepSeek ignores this knob.",
-    )
-    parser.add_argument(
-        "--trials-dir", default=None, help="Trials directory (default: trials/)"
-    )
-    parser.add_argument(
-        "--tasks", default=None, help="Comma-separated task names or globs"
-    )
-    parser.add_argument(
-        "--skip-existing", action="store_true", help="Skip tasks with existing results"
-    )
+    parser.add_argument("--workers", type=int, default=20, help="Max concurrent trials (default: 20)")
+    parser.add_argument("--env-type", default=None, help="Environment: docker, e2b, etc.")
+    parser.add_argument("--agent-type", default="claude-code",
+                        choices=["claude-code", "codex", "mini-swe-agent", "opencode"],
+                        help="Coding agent type. Default claude-code. Use 'codex' for "
+                             "user_enabled_codex (gpt-5.x via OAuth/OpenAI direct or OR).")
+    parser.add_argument("--agent-timeout", type=int, default=None, help="Agent timeout in seconds")
+    parser.add_argument("--reasoning-effort", default=None,
+                        choices=["low", "medium", "high"],
+                        help="Reasoning effort for mini-swe-agent: routes through "
+                             "extra_body.reasoning_effort; LiteLLM maps to provider "
+                             "(OpenAI/ChatGPT: reasoning.effort; Anthropic: "
+                             "thinking.budget_tokens low=1024/med=4096/high=16384). "
+                             "DeepSeek ignores this knob.")
+    parser.add_argument("--trials-dir", default=None, help="Trials directory (default: trials/)")
+    parser.add_argument("--tasks", default=None, help="Comma-separated task names or globs")
+    parser.add_argument("--skip-existing", action="store_true", help="Skip tasks with existing results")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--user-context-chars", type=int, default=3000)
     parser.add_argument("--call-user-on-completion", type=bool, default=True)
-    parser.add_argument(
-        "--force-build",
-        action="store_true",
-        help="Force E2B template rebuild (recovers from corrupted template aliases)",
-    )
+    parser.add_argument("--force-build", action="store_true", help="Force E2B template rebuild (recovers from corrupted template aliases)")
     args = parser.parse_args()
 
     # Resolve model + key
@@ -877,17 +747,11 @@ async def main():
 
     # User sim api_base — force real Anthropic endpoint when proxy is active
     user_provider = (args.user_model or args.model).split("/", 1)[0]
-    user_api_base = (
-        "https://api.anthropic.com" if user_provider == "anthropic" else None
-    )
+    user_api_base = "https://api.anthropic.com" if user_provider == "anthropic" else None
 
     # Build shared agent env (proxy config — same for all tasks)
-    agent_env = build_agent_env(args.model, action_key)
-    log.info(
-        "Provider: %s → agent_env keys: %s",
-        args.model.split("/")[0],
-        list(agent_env.keys())[:5],
-    )
+    agent_env = build_agent_env(args.model, action_model, action_key)
+    log.info("Provider: %s → agent_env keys: %s", args.model.split("/")[0], list(agent_env.keys())[:5])
 
     # CRITICAL: copy ALL agent_env keys into os.environ.
     #
@@ -922,18 +786,14 @@ async def main():
     if agent_env.get("CLAUDE_CODE_OAUTH_TOKEN"):
         for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
             os.environ.pop(k, None)
-        log.info(
-            "  OAuth mode: popped ANTHROPIC_API_KEY + ANTHROPIC_BASE_URL from host env"
-        )
+        log.info("  OAuth mode: popped ANTHROPIC_API_KEY + ANTHROPIC_BASE_URL from host env")
 
     # Permanent fix for the shichaopei alias collision: prefix every E2B
     # template alias with our team identifier so we live in a private
     # namespace no other E2B team can squat on. Patched into Harbor's
     # e2b.py — see external/harbor/src/harbor/environments/e2b.py.
     os.environ.setdefault("HARBOR_TEAM_PREFIX", "tb")
-    log.info(
-        "  HARBOR_TEAM_PREFIX=%s (E2B alias prefix)", os.environ["HARBOR_TEAM_PREFIX"]
-    )
+    log.info("  HARBOR_TEAM_PREFIX=%s (E2B alias prefix)", os.environ["HARBOR_TEAM_PREFIX"])
 
     # Determine tasks
     if args.tasks:
@@ -952,14 +812,16 @@ async def main():
         log.info("Skip existing: %d → %d tasks", before, len(task_names))
 
     # Reproducibility metadata
-    git_sha, git_tag, git_dirty = await asyncio.to_thread(_git_metadata)
+    import subprocess as _sp
+    git_sha = _sp.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=str(REPO_ROOT)).stdout.strip()
+    git_tag = _sp.run(["git", "describe", "--tags", "--exact-match"], capture_output=True, text=True, cwd=str(REPO_ROOT)).stdout.strip() or "untagged"
+    git_dirty = "clean" if _sp.run(["git", "diff", "--quiet"], cwd=str(REPO_ROOT)).returncode == 0 else "dirty"
     from datetime import datetime
+    started_at = datetime.now().isoformat()
 
-    started_at = datetime.now().astimezone().replace(tzinfo=None).isoformat()
-
-    print(f"\n{'=' * 70}")
-    print("In-Process Eval (Harbor LocalOrchestrator)")
-    print(f"{'=' * 70}")
+    print(f"\n{'='*70}")
+    print(f"In-Process Eval (Harbor LocalOrchestrator)")
+    print(f"{'='*70}")
     print(f"Git:       {git_sha[:12]} ({git_tag}) tree={git_dirty}")
     print(f"Started:   {started_at}")
     print(f"Model:     {args.model}")
@@ -970,7 +832,7 @@ async def main():
     print(f"Workers:   {args.workers}")
     print(f"Trials:    {trials_dir}")
     print(f"Tasks:     {len(task_names)}")
-    print(f"{'=' * 70}\n")
+    print(f"{'='*70}\n")
 
     # Save manifest
     manifest = {
@@ -1042,9 +904,9 @@ async def main():
         max_retries=5,
         include_exceptions=[
             "RateLimitException",  # E2B 429 — sandbox cap or template-build cap
-            "TimeoutException",  # sandbox lost mid-run (gRPC unavailable)
-            "ConnectTimeout",  # httpcore network blip during sandbox create
-            "AddTestsDirError",  # transient docker upload_dir failure
+            "TimeoutException",    # sandbox lost mid-run (gRPC unavailable)
+            "ConnectTimeout",      # httpcore network blip during sandbox create
+            "AddTestsDirError",    # transient docker upload_dir failure
         ],
         min_wait_sec=60.0,
         max_wait_sec=300.0,
@@ -1070,13 +932,13 @@ async def main():
             else:
                 rewards.append(float(rv))
 
-    print(f"\n{'=' * 70}")
-    print(f"Eval Summary: {args.tag} ({elapsed / 60:.0f} min)")
-    print(f"{'=' * 70}")
+    print(f"\n{'='*70}")
+    print(f"Eval Summary: {args.tag} ({elapsed/60:.0f} min)")
+    print(f"{'='*70}")
     print(f"Total:   {len(results)}")
     print(f"Scored:  {len(rewards)}")
     if rewards:
-        print(f"Avg reward: {sum(rewards) / len(rewards):.3f}")
+        print(f"Avg reward: {sum(rewards)/len(rewards):.3f}")
         print(f"Min/Max:    {min(rewards):.3f} / {max(rewards):.3f}")
 
     def _extract_reward(r):
@@ -1103,30 +965,26 @@ async def main():
         return len(actions), actions
 
     # Build per-result stats
-    result_stats: list[_ResultStat] = []
+    result_stats = []
     for r in sorted(results, key=lambda x: x.task_name):
         rv = _extract_reward(r)
         interventions, actions = _count_user_interventions(r.trial_name)
-        result_stats.append(
-            {
-                "task": r.task_name,
-                "trial": r.trial_name,
-                "reward": rv,
-                "interventions": interventions,
-                "actions": actions,
-                "error": r.exception_info.exception_type if r.exception_info else None,
-            }
-        )
+        result_stats.append({
+            "task": r.task_name,
+            "trial": r.trial_name,
+            "reward": rv,
+            "interventions": interventions,
+            "actions": actions,
+            "error": r.exception_info.exception_type if r.exception_info else None,
+        })
 
     print(f"\n{'Task':<40} {'Reward':>7} {'Turns':>5} {'Actions':<20} {'Status':<8}")
     print("-" * 85)
     for s in result_stats:
-        reward = f"{s['reward']:.2f}" if s["reward"] is not None else "?"
+        reward = f"{s['reward']:.2f}" if s['reward'] is not None else "?"
         actions_str = ", ".join(s["actions"]) if s["actions"] else "-"
         status = "error" if s["error"] else "done"
-        print(
-            f"{s['task']:<40} {reward:>7} {s['interventions']:>5} {actions_str:<20} {status:<8}"
-        )
+        print(f"{s['task']:<40} {reward:>7} {s['interventions']:>5} {actions_str:<20} {status:<8}")
 
     # Write summary JSON
     summary_dir = REPO_ROOT / "pipeline_logs"
@@ -1153,11 +1011,9 @@ async def main():
     _build_trajectories(trials_dir)
     infra_counts = _emit_infra_sidecars(trials_dir)
     if infra_counts:
-        print(
-            f"\nInfra audit: {infra_counts.get('ok', 0)} ok, "
-            f"{infra_counts.get('infra_failed', 0)} infra_failed "
-            f"({', '.join(f'{k}={v}' for k, v in infra_counts.items() if k not in ('ok', 'infra_failed'))})"
-        )
+        print(f"\nInfra audit: {infra_counts.get('ok', 0)} ok, "
+              f"{infra_counts.get('infra_failed', 0)} infra_failed "
+              f"({', '.join(f'{k}={v}' for k, v in infra_counts.items() if k not in ('ok', 'infra_failed'))})")
     _sanitize_and_upload(trials_dir)
 
 

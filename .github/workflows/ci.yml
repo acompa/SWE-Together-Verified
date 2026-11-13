@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
-          version: "0.13.1" # also pinned in .github/ci.toml's setup
+          version: "0.13.1"
       - run: uv lock --check
 
   # The checks run in Modal sandboxes: .github/ci.toml, through the ci action
@@ -43,14 +43,15 @@ jobs:
     # The built-in shellcheck check lints every tracked *.sh, and the only ones
     # here are task scripts and vendored harbor, which must stay byte-for-byte
     # (some are Jinja templates that don't parse as shell). It stays advisory
-    # until the action can exclude paths; prek's shellcheck hook still lints
-    # any script added outside tasks/ and external/.
+    # until the action can exclude paths.
     continue-on-error: ${{ matrix.check == 'shellcheck' }}
     strategy:
       fail-fast: false
       matrix:
-        # The built-ins, then .github/ci.toml's checks, as `ci.py --list` prints
-        # them. Each job fails, naming the checks, when this list and ci.toml's differ.
+        # The action's built-ins, as `ci.py --list` prints them; .github/ci.toml
+        # adds none. Each job fails, naming the checks, when this list and ci.toml's differ.
+        # lint-config only checks that the shared lint configs are exact copies;
+        # no linter runs.
         check:
           - secrets
           - workflows
@@ -58,7 +59,6 @@ jobs:
           - shellcheck
           - test-tampering
           - lint-config
-          - lint
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

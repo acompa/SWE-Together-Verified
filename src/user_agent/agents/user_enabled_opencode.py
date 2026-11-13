@@ -35,20 +35,19 @@ import logging
 import os
 import shlex
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from harbor.agents.base import BaseAgent
 from harbor.agents.installed.base import ExecInput
 from harbor.agents.installed.opencode import OpenCode
+from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
-from harbor.llms.lite_llm import LiteLLM
 from harbor.models.agent.context import AgentContext
-
-from proxies.litellm_proxy import launch_litellm_proxy, mask_proxied_model_name
+from harbor.llms.lite_llm import LiteLLM
 
 from ..exec_helpers import TRIAL_BUDGET_SEC, exec_with_budget
+from proxies.litellm_proxy import launch_litellm_proxy, mask_proxied_model_name
 from ..repo_config import discover_repo_config_files
 from ..repo_diff import capture_git_diff, tag_harbor_base
 from ..user_agent import UserAgent, UserDecision
@@ -149,8 +148,7 @@ class UserEnabledOpenCode(BaseAgent):
         if self._using_proxied_provider:
             log.info(
                 "opencode: masking model %r → %r for Harbor + opencode CLI (proxy handles real routing)",
-                model_name,
-                inner_model_name,
+                model_name, inner_model_name,
             )
         super().__init__(logs_dir=logs_dir, model_name=inner_model_name, **kwargs)
 
@@ -162,9 +160,7 @@ class UserEnabledOpenCode(BaseAgent):
         if opencode_version:
             inner_kwargs["version"] = opencode_version
         self._inner = OpenCode(
-            logs_dir=logs_dir,
-            model_name=inner_model_name,
-            **inner_kwargs,
+            logs_dir=logs_dir, model_name=inner_model_name, **inner_kwargs,
         )
         # reasoning_effort: OpenCode's --variant flag toggles "reasoning
         # variants" but its semantics are provider-specific (anthropic
@@ -232,31 +228,24 @@ class UserEnabledOpenCode(BaseAgent):
         host_auth_path = os.environ.get(
             "CODEX_HOST_AUTH_JSON", str(Path.home() / ".codex" / "auth.json")
         )
-        host_proxy_path = (
-            Path(__file__).parent.parent.parent / "proxies" / "oauth_proxy.py"
-        )
+        host_proxy_path = Path(__file__).parent.parent.parent / "proxies" / "oauth_proxy.py"
         if not Path(host_auth_path).exists():
-            log.warning(
-                "MSWEA_USE_CODEX_OAUTH=1 but %s not found — proxy not started",
-                host_auth_path,
-            )
+            log.warning("MSWEA_USE_CODEX_OAUTH=1 but %s not found — proxy not started",
+                        host_auth_path)
             return
         if not host_proxy_path.exists():
-            log.warning(
-                "oauth_proxy.py not found at %s — proxy not started", host_proxy_path
-            )
+            log.warning("oauth_proxy.py not found at %s — proxy not started",
+                        host_proxy_path)
             return
         staged_auth = self.logs_dir / "codex-auth.json"
         staged_proxy = self.logs_dir / "oauth_proxy.py"
         staged_auth.write_text(Path(host_auth_path).read_text())
         staged_proxy.write_text(host_proxy_path.read_text())
         await environment.upload_file(
-            source_path=staged_auth,
-            target_path="/tmp/codex-auth.json",
+            source_path=staged_auth, target_path="/tmp/codex-auth.json",
         )
         await environment.upload_file(
-            source_path=staged_proxy,
-            target_path="/tmp/oauth_proxy.py",
+            source_path=staged_proxy, target_path="/tmp/oauth_proxy.py",
         )
         # Harbor's opencode install brings nvm/node but no Python deps; the
         # base E2B image's /usr/bin/python3 may be stripped (no pip, no aiohttp).
@@ -336,7 +325,7 @@ class UserEnabledOpenCode(BaseAgent):
             (self.logs_dir / "oauth_proxy.log").write_text(result.stdout or "(empty)")
             log.info("oauth_proxy.log saved (%d bytes)", len(result.stdout or ""))
         except Exception as e:
-            log.debug("failed to pull proxy log: %s", e, exc_info=True)
+            log.debug("failed to pull proxy log: %s", e)
 
     # ── session ID extraction ─────────────────────────────────────────
 
@@ -391,7 +380,7 @@ class UserEnabledOpenCode(BaseAgent):
                 # confirmed silently broken in opencode-ai@1.15.13 (`run --tools`
                 # is not a recognized flag; the CLI printed help + exit 1 →
                 # empty transcript counted as 0.0 reward on the 4 gated tasks
-                # x 4 opencode cohorts = 16 phantom failures observed in
+                # × 4 opencode cohorts = 16 phantom failures observed in
                 # canonical_lite70 r1, see analysis/V11_RELEASE_NOTES.md). The
                 # right plumbing is the opencode.json `permission.tools` block,
                 # which IS honored at runtime. That's added inside
@@ -403,9 +392,7 @@ class UserEnabledOpenCode(BaseAgent):
                 # in step_finish events is reported as 0 despite --thinking).
                 patch_cfg = self._opencode_thinking_patch_command()
                 c.command = c.command.replace(
-                    "run --format=json",
-                    f"run {extra}--format=json",
-                    1,
+                    "run --format=json", f"run {extra}--format=json", 1,
                 )
                 if patch_cfg:
                     c.command = f"{patch_cfg} && {c.command}"
@@ -449,6 +436,13 @@ class UserEnabledOpenCode(BaseAgent):
         has no approval UI, so legitimate reads of `/workspace/venv`, `/tmp`,
         `/proc`, etc. are auto-rejected.
         """
+        # `high` is Anthropic adaptive-thinking's documented default (per
+        # https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking).
+        # For agentic coding, the docs recommend high: "Claude always thinks.
+        # Provides deep reasoning on complex tasks." Medium "may skip thinking
+        # for very simple queries", which on a 13-turn agentic trial means the
+        # model skips reasoning on most tool-result observations.
+        effort = self._reasoning_effort or "high"
         # Reasoning engages via per-model variants, not provider-factory options.
         # opencode v1.15.13 resolves the effort by looking up
         # `model.variants[<flag-value>]` (session/llm/request.ts:78-81); the
@@ -604,7 +598,7 @@ class UserEnabledOpenCode(BaseAgent):
         full = "\n".join(self._cumulative_output)
         if len(full) <= self._ctx_budget:
             return full
-        return full[-self._ctx_budget :]
+        return full[-self._ctx_budget:]
 
     def _snapshot_latest_turn(self) -> tuple[str, str]:
         """Parse the LATEST turn's opencode JSON event stream → structured
@@ -631,9 +625,7 @@ class UserEnabledOpenCode(BaseAgent):
         # it's only token-accounting JSON ({"total":…,"cache":…}) the sim never
         # uses (~47% of trajectory chars across the cohort); step_id still
         # increments on step_start so step structure is unchanged.
-        events: list[
-            tuple
-        ] = []  # ("text", sid, str) | ("tool", sid, (name,args,result))
+        events: list[tuple] = []  # ("text", sid, str) | ("tool", sid, (name,args,result))
         step_id = 0
         current_turn_open = False
         for line in latest_raw.split("\n"):
@@ -669,25 +661,13 @@ class UserEnabledOpenCode(BaseAgent):
                 state = part.get("state")
                 if not isinstance(state, dict):
                     state = {}
-                args = (
-                    state.get("input")
-                    or part.get("input")
-                    or part.get("arguments")
-                    or {}
-                )
+                args = state.get("input") or part.get("input") or part.get("arguments") or {}
                 if not isinstance(args, str):
                     args = json.dumps(args)
-                result = (
-                    state.get("output")
-                    or part.get("output")
-                    or part.get("result")
-                    or ""
-                )
+                result = state.get("output") or part.get("output") or part.get("result") or ""
                 if isinstance(result, dict):
                     result = json.dumps(result)
-                events.append(
-                    ("tool", step_id, (name, args, str(result) if result else ""))
-                )
+                events.append(("tool", step_id, (name, args, str(result) if result else "")))
                 continue
             # error / other event types — quietly skipped, mirrors mini-swe-agent
 
@@ -725,18 +705,12 @@ class UserEnabledOpenCode(BaseAgent):
                 if _SHOW_TOOL_RESULTS and result:
                     # 300-char tail keeps the conclusion/error without
                     # re-flooding the ctx_budget*2 trajectory cap.
-                    r = (
-                        result
-                        if len(result) <= 300
-                        else "…[truncated]…\n" + result[-300:]
-                    )
+                    r = result if len(result) <= 300 else "…[truncated]…\n" + result[-300:]
                     steps.append(f"[{sid}] result: {r}")
 
         trajectory = "\n".join(steps) if steps else "(no intermediate steps)"
         if len(trajectory) > self._ctx_budget * 2:
-            trajectory = (
-                "…[earlier steps elided]…\n" + trajectory[-self._ctx_budget * 2 :]
-            )
+            trajectory = "…[earlier steps elided]…\n" + trajectory[-self._ctx_budget * 2:]
 
         if last_text_idx is not None:
             sid, report = events[last_text_idx][1], events[last_text_idx][2]
@@ -761,7 +735,7 @@ class UserEnabledOpenCode(BaseAgent):
         try:
             (self.logs_dir / f"opencode.txt.turn-{turn}").write_text(stdout)
         except Exception as e:
-            log.debug("opencode turn-%d archive failed: %s", turn, e, exc_info=True)
+            log.debug("opencode turn-%d archive failed: %s", turn, e)
 
     async def _recover_opencode_log_after_cap(self, environment, turn: int) -> bool:
         """Recover OpenCode's live JSON stream after exec_with_budget kills a turn."""
@@ -780,17 +754,13 @@ class UserEnabledOpenCode(BaseAgent):
                 )
                 return True
         except Exception as e:
-            log.warning("Failed to recover opencode.txt post-cap: %s", e, exc_info=True)
+            log.warning("Failed to recover opencode.txt post-cap: %s", e)
         return False
 
     # ── user simulation ───────────────────────────────────────────────
 
     async def _consult_user(
-        self,
-        trajectory: str,
-        observation: str,
-        turn: int,
-        completing: bool,
+        self, trajectory: str, observation: str, turn: int, completing: bool,
         logging_dir: Path | None = None,
     ) -> UserDecision:
         now = time.monotonic()
@@ -807,6 +777,7 @@ class UserEnabledOpenCode(BaseAgent):
             latest_analysis=None,
             step_count=turn,
             is_completion_attempt=completing,
+            total_steps_so_far=turn,
             elapsed_sec=elapsed_sec,
             turn_duration_sec=turn_duration_sec,
             code_changes_diff=self._last_turn_diff,
@@ -821,29 +792,23 @@ class UserEnabledOpenCode(BaseAgent):
         return decision
 
     def _log_user_decision(
-        self,
-        logging_dir: Path | None,
-        turn: int,
-        decision: UserDecision,
-        completing: bool,
+        self, logging_dir: Path | None, turn: int,
+        decision: UserDecision, completing: bool,
     ):
         if logging_dir is None:
             return
         episode_dir = logging_dir / f"episode-{turn}"
         episode_dir.mkdir(parents=True, exist_ok=True)
         record = {
-            "timestamp": datetime.now(UTC).isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "turn": turn,
             "is_completion_attempt": completing,
             "action": decision.action,
             "has_message": decision.has_message,
             "content": decision.content,
-            "raw_response": decision.raw_response[:500]
-            if decision.raw_response
-            else "",
+            "raw_response": decision.raw_response[:500] if decision.raw_response else "",
             "cursor": self._sim_user._cursor,
-            "ground_truth_remaining": len(self._sim_user._ground_truth)
-            - self._sim_user._cursor,
+            "ground_truth_remaining": len(self._sim_user._ground_truth) - self._sim_user._cursor,
             "stats": self._sim_user.get_stats(),
         }
         path = episode_dir / "user_decision.json"
@@ -925,9 +890,7 @@ class UserEnabledOpenCode(BaseAgent):
         try:
             for i, exec_input in enumerate(commands):
                 result, timed_out = await exec_with_budget(
-                    environment,
-                    exec_input,
-                    start_time=self._start_time,
+                    environment, exec_input, start_time=self._start_time,
                 )
                 if result.stdout:
                     self._cumulative_output.append(result.stdout)
@@ -971,7 +934,7 @@ class UserEnabledOpenCode(BaseAgent):
             try:
                 self._inner.populate_context_post_run(context)
             except Exception as e:
-                log.warning("Failed to populate context post-run: %s", e, exc_info=True)
+                log.warning("Failed to populate context post-run: %s", e)
             return
         log.info("OpenCode session ID: %s", session_id)
 
@@ -991,9 +954,7 @@ class UserEnabledOpenCode(BaseAgent):
             if elapsed > TRIAL_BUDGET_SEC:
                 log.warning(
                     "Trial budget exceeded (%.0fs > %ds) — stopping at turn %d",
-                    elapsed,
-                    TRIAL_BUDGET_SEC,
-                    turn,
+                    elapsed, TRIAL_BUDGET_SEC, turn,
                 )
                 break
             if cap_rescue_pending:
@@ -1004,35 +965,23 @@ class UserEnabledOpenCode(BaseAgent):
                 log.info(
                     "Cap-rescue at turn %d: turn-0 was cut by per-exec cap, "
                     "resuming via session_id=%s with synthetic 'continue'",
-                    turn,
-                    session_id,
+                    turn, session_id,
                 )
                 user_msg = "Your previous run was interrupted. Please continue with the task from where you left off."
                 cap_rescue_pending = False
             else:
                 trajectory, observation = self._snapshot_latest_turn()
                 decision = await self._consult_user(
-                    trajectory,
-                    observation,
-                    turn,
-                    completing=True,
-                    logging_dir=self.logs_dir,
+                    trajectory, observation, turn, completing=True, logging_dir=self.logs_dir,
                 )
                 if not decision.has_message:
                     consecutive_noops += 1
                     if consecutive_noops >= _MAX_CONSECUTIVE_NOOPS:
-                        log.info(
-                            "User sim silent %d consecutive times at turn %d — ending",
-                            consecutive_noops,
-                            turn,
-                        )
+                        log.info("User sim silent %d consecutive times at turn %d — ending",
+                                 consecutive_noops, turn)
                         break
-                    log.info(
-                        "User sim no-op at turn %d (streak %d/%d) — resuming agent",
-                        turn,
-                        consecutive_noops,
-                        _MAX_CONSECUTIVE_NOOPS,
-                    )
+                    log.info("User sim no-op at turn %d (streak %d/%d) — resuming agent",
+                             turn, consecutive_noops, _MAX_CONSECUTIVE_NOOPS)
                     user_msg = "continue"
                 else:
                     consecutive_noops = 0
@@ -1045,9 +994,7 @@ class UserEnabledOpenCode(BaseAgent):
             turn_timed_out = False
             try:
                 result, timed_out = await exec_with_budget(
-                    environment,
-                    resume_cmd,
-                    start_time=self._start_time,
+                    environment, resume_cmd, start_time=self._start_time,
                 )
                 if result.stdout:
                     self._cumulative_output.append(result.stdout)
@@ -1081,7 +1028,7 @@ class UserEnabledOpenCode(BaseAgent):
         try:
             await self._capture_git_diff(environment, turn=999)
         except Exception as e:
-            log.debug("end-of-run patch capture failed: %s", e, exc_info=True)
+            log.debug("end-of-run patch capture failed: %s", e)
 
         # Pull OAuth proxy log back from sandbox for offline debug
         await self._flush_proxy_log()
@@ -1092,4 +1039,4 @@ class UserEnabledOpenCode(BaseAgent):
         try:
             self._inner.populate_context_post_run(context)
         except Exception as e:
-            log.warning("Failed to populate context post-run: %s", e, exc_info=True)
+            log.warning("Failed to populate context post-run: %s", e)

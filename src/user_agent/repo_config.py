@@ -56,7 +56,7 @@ async def discover_repo_config_files(
             timeout_sec=15,
         )
     except Exception as exc:
-        log.warning("Failed to discover repo config files: %s", exc, exc_info=True)
+        log.warning("Failed to discover repo config files: %s", exc)
         return ""
 
     stdout = (result.stdout or "").strip()
@@ -96,10 +96,8 @@ async def discover_repo_config_files(
     # Build formatted output, respecting size limit
     parts = [
         "## Repository Configuration Files\n",
-        (
-            "The following configuration files were found in the repository. "
-            "Follow any project-specific guidelines they contain.\n"
-        ),
+        "The following configuration files were found in the repository. "
+        "Follow any project-specific guidelines they contain.\n",
     ]
     total = sum(len(p) for p in parts)
 

@@ -15,7 +15,6 @@ Usage:
     from eval.correctness.build_template import build_one
     asyncio.run(build_one("cli-task-2c3e30"))
 """
-
 from __future__ import annotations
 
 import asyncio
@@ -40,11 +39,9 @@ _VAR_RE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 
 def _expand_vars(value: str, env: dict[str, str]) -> str:
     """Expand $VAR and ${VAR} references using the env dict."""
-
     def repl(m: re.Match) -> str:
         name = m.group(1) or m.group(2)
         return env.get(name, m.group(0))
-
     return _VAR_RE.sub(repl, value)
 
 
@@ -92,7 +89,7 @@ def preprocess_dockerfile(dockerfile_text: str) -> str:
                     v_unq = v.strip('"').strip("'")
                     v_expanded = _expand_vars(v_unq, env)
                     env[k] = v_expanded
-                    rewritten_parts.append(f"{k}={v_expanded}")
+                    rewritten_parts.append(f'{k}={v_expanded}')
                 line = f"ENV {' '.join(rewritten_parts)}"
             else:
                 parts = body.split(None, 1)
@@ -173,7 +170,6 @@ def _load_dotenv() -> None:
 
 async def amain() -> int:
     import argparse
-
     ap = argparse.ArgumentParser()
     ap.add_argument("task_name")
     ap.add_argument("--force", action="store_true")

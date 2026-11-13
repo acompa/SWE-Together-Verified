@@ -47,7 +47,6 @@ Then point LiteLLM at it:
     OPENAI_BASE_URL=http://localhost:4220/v1
     OPENAI_API_KEY=placeholder           # required by LiteLLM but ignored
 """
-
 from __future__ import annotations
 
 import argparse
@@ -70,7 +69,6 @@ UPSTREAM_URL = "https://chatgpt.com/backend-api/codex/responses"
 # ──────────────────────────────────────────────────────────────────────
 # Auth: read access_token + account_id from ~/.codex/auth.json
 # ──────────────────────────────────────────────────────────────────────
-
 
 class AuthCache:
     """Lazy-reloadable wrapper over the host's codex OAuth credentials.
@@ -101,7 +99,6 @@ class AuthCache:
 # Chat Completions request → Responses API request
 # ──────────────────────────────────────────────────────────────────────
 
-
 def chat_to_responses_body(chat_body: dict) -> dict:
     """Convert Chat Completions body → Responses-API body.
 
@@ -126,13 +123,11 @@ def chat_to_responses_body(chat_body: dict) -> dict:
         # ChatGPT's Responses API rejects role="tool" in input items.
         # Tool results live in their own item type: function_call_output.
         if role == "tool":
-            input_msgs.append(
-                {
-                    "type": "function_call_output",
-                    "call_id": m.get("tool_call_id", ""),
-                    "output": _stringify_content(m.get("content")),
-                }
-            )
+            input_msgs.append({
+                "type": "function_call_output",
+                "call_id": m.get("tool_call_id", ""),
+                "output": _stringify_content(m.get("content")),
+            })
             continue
         # Assistant messages that issued tool calls split into:
         #   (optional) a regular message item carrying any prose
@@ -140,32 +135,24 @@ def chat_to_responses_body(chat_body: dict) -> dict:
         if role == "assistant" and m.get("tool_calls"):
             content_str = _stringify_content(m.get("content"))
             if content_str:
-                input_msgs.append(
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": content_str,
-                    }
-                )
+                input_msgs.append({
+                    "type": "message", "role": "assistant",
+                    "content": content_str,
+                })
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
-                input_msgs.append(
-                    {
-                        "type": "function_call",
-                        "call_id": tc.get("id", ""),
-                        "name": fn.get("name", ""),
-                        "arguments": fn.get("arguments", ""),
-                    }
-                )
+                input_msgs.append({
+                    "type": "function_call",
+                    "call_id": tc.get("id", ""),
+                    "name": fn.get("name", ""),
+                    "arguments": fn.get("arguments", ""),
+                })
             continue
         # Plain user / assistant / developer / second-system message.
-        input_msgs.append(
-            {
-                "type": "message",
-                "role": role,
-                "content": _normalize_content_for_responses(m.get("content")),
-            }
-        )
+        input_msgs.append({
+            "type": "message", "role": role,
+            "content": _normalize_content_for_responses(m.get("content")),
+        })
 
     # LiteLLM passes through the prefixed model name (e.g. "openai/gpt-5.5");
     # ChatGPT's backend only accepts the bare leaf, so strip any provider/.
@@ -178,7 +165,7 @@ def chat_to_responses_body(chat_body: dict) -> dict:
         "store": False,
         "stream": True,
     }
-    if chat_body.get("tools"):
+    if "tools" in chat_body and chat_body["tools"]:
         body["tools"] = [_tool_chat_to_responses(t) for t in chat_body["tools"]]
     if "tool_choice" in chat_body:
         body["tool_choice"] = chat_body["tool_choice"]
@@ -186,9 +173,10 @@ def chat_to_responses_body(chat_body: dict) -> dict:
         body["parallel_tool_calls"] = chat_body["parallel_tool_calls"]
     # reasoning_effort can arrive as top-level (mini-swe-agent style) or
     # nested under extra_body. Either way, lift to reasoning.effort.
-    effort = chat_body.get("reasoning_effort") or (
-        chat_body.get("extra_body") or {}
-    ).get("reasoning_effort")
+    effort = (
+        chat_body.get("reasoning_effort")
+        or (chat_body.get("extra_body") or {}).get("reasoning_effort")
+    )
     if effort:
         # Without `summary` set, ChatGPT's Responses API does NOT emit
         # `response.reasoning_summary_text.delta` events even with effort
@@ -253,7 +241,6 @@ def _normalize_content_for_responses(c: Any) -> Any:
 # Responses SSE → Chat Completions SSE
 # ──────────────────────────────────────────────────────────────────────
 
-
 class StreamTranslator:
     """Stateful SSE event translator.
 
@@ -276,13 +263,11 @@ class StreamTranslator:
             "id": self.chat_id,
             "object": "chat.completion.chunk",
             "model": self.model,
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": delta,
-                    "finish_reason": finish_reason,
-                }
-            ],
+            "choices": [{
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason,
+            }],
         }
 
     def translate(self, event_type: str, data: dict) -> list[dict]:
@@ -326,20 +311,12 @@ class StreamTranslator:
                 idx = self._next_tool_idx
                 self._next_tool_idx += 1
                 self._tool_index[item_id] = (idx, name, call_id)
-                return [
-                    self._envelope(
-                        {
-                            "tool_calls": [
-                                {
-                                    "index": idx,
-                                    "id": call_id,
-                                    "type": "function",
-                                    "function": {"name": name, "arguments": ""},
-                                }
-                            ]
-                        }
-                    )
-                ]
+                return [self._envelope({"tool_calls": [{
+                    "index": idx,
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": ""},
+                }]})]
             return []
 
         if event_type == "response.function_call_arguments.delta":
@@ -348,18 +325,10 @@ class StreamTranslator:
             if not entry:
                 return []
             idx, _name, _call_id = entry
-            return [
-                self._envelope(
-                    {
-                        "tool_calls": [
-                            {
-                                "index": idx,
-                                "function": {"arguments": data.get("delta", "")},
-                            }
-                        ]
-                    }
-                )
-            ]
+            return [self._envelope({"tool_calls": [{
+                "index": idx,
+                "function": {"arguments": data.get("delta", "")},
+            }]})]
 
         if event_type == "response.output_item.done":
             item = data.get("item") or {}
@@ -383,9 +352,10 @@ class StreamTranslator:
             if resp_usage:
                 prompt_tokens = resp_usage.get("input_tokens", 0) or 0
                 completion_tokens = resp_usage.get("output_tokens", 0) or 0
-                reasoning_tokens = (resp_usage.get("output_tokens_details") or {}).get(
-                    "reasoning_tokens", 0
-                ) or 0
+                reasoning_tokens = (
+                    (resp_usage.get("output_tokens_details") or {})
+                    .get("reasoning_tokens", 0) or 0
+                )
                 usage_chunk = {
                     "id": self.chat_id,
                     "object": "chat.completion.chunk",
@@ -407,14 +377,10 @@ class StreamTranslator:
         if event_type == "response.failed":
             err = (data.get("response") or {}).get("error") or {}
             log.warning("upstream response.failed: %s", err)
-            return [
-                self._envelope(
-                    {
-                        "content": f"\n[proxy: upstream error: {err.get('message', 'unknown')}]"
-                    },
-                    finish_reason="stop",
-                )
-            ]
+            return [self._envelope(
+                {"content": f"\n[proxy: upstream error: {err.get('message','unknown')}]"},
+                finish_reason="stop",
+            )]
 
         # Ignore other Responses-API events (in_progress, metadata,
         # reasoning_summary_part.added/done, output_text.done, …)
@@ -425,15 +391,11 @@ class StreamTranslator:
 # Request handler
 # ──────────────────────────────────────────────────────────────────────
 
-
 async def handle_chat_completions(request: web.Request) -> web.StreamResponse:
     auth: AuthCache = request.app["auth"]
     try:
         chat_body = await request.json()
     except Exception as e:
-        log.warning(
-            "chat/completions: rejecting unparsable request body", exc_info=True
-        )
         return web.json_response({"error": f"bad json: {e}"}, status=400)
 
     streaming = bool(chat_body.get("stream"))
@@ -457,68 +419,60 @@ async def handle_chat_completions(request: web.Request) -> web.StreamResponse:
         # aiohttp's ClientTimeout: per-socket read budget covers long SSE streams.
         # We intentionally set total=None — ChatGPT streams can run for minutes.
         timeout = aiohttp.ClientTimeout(
-            sock_connect=30,
-            sock_read=600,
-            connect=30,
-            total=None,
+            sock_connect=30, sock_read=600, connect=30, total=None,
         )
-        async with (
-            aiohttp.ClientSession(timeout=timeout) as session,
-            session.post(
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
                 UPSTREAM_URL,
-                headers=headers,
-                json=upstream_body,
-            ) as r,
-        ):
-            if r.status == 401 and retry_on_401:
-                log.warning("upstream 401 — reloading auth.json")
-                auth.reload()
-                return await stream_upstream(retry_on_401=False)
-            if r.status >= 400:
-                body_bytes = await r.read()
-                log.error("upstream %d: %s", r.status, body_bytes[:500])
-                err_msg = (
-                    f"upstream {r.status}: {body_bytes.decode(errors='replace')[:500]}"
-                )
-                if streaming:
-                    chunk = translator._envelope(
-                        {"content": f"[proxy: {err_msg}]"},
-                        finish_reason="stop",
-                    )
-                    await _write_sse_chunk(response, chunk)
-                    await response.write(b"data: [DONE]\n\n")
-                else:
-                    await response.write(json.dumps({"error": err_msg}).encode())
-                return r.status
+                headers=headers, json=upstream_body,
+            ) as r:
+                if r.status == 401 and retry_on_401:
+                    log.warning("upstream 401 — reloading auth.json")
+                    auth.reload()
+                    return await stream_upstream(retry_on_401=False)
+                if r.status >= 400:
+                    body_bytes = await r.read()
+                    log.error("upstream %d: %s", r.status, body_bytes[:500])
+                    err_msg = f"upstream {r.status}: {body_bytes.decode(errors='replace')[:500]}"
+                    if streaming:
+                        chunk = translator._envelope(
+                            {"content": f"[proxy: {err_msg}]"},
+                            finish_reason="stop",
+                        )
+                        await _write_sse_chunk(response, chunk)
+                        await response.write(b"data: [DONE]\n\n")
+                    else:
+                        await response.write(json.dumps({"error": err_msg}).encode())
+                    return r.status
 
-            current_event: str | None = None
-            # aiohttp StreamReader doesn't have aiter_lines; readline()
-            # returns until LF (handles LF/CRLF). Empty bytes ⇒ EOF.
-            while True:
-                raw = await r.content.readline()
-                if not raw:
-                    break
-                line = raw.rstrip(b"\r\n").decode("utf-8", errors="replace")
-                if not line:
-                    current_event = None
-                    continue
-                if line.startswith("event:"):
-                    current_event = line[6:].strip()
-                    continue
-                if line.startswith("data:"):
-                    data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
+                current_event: str | None = None
+                # aiohttp StreamReader doesn't have aiter_lines; readline()
+                # returns until LF (handles LF/CRLF). Empty bytes ⇒ EOF.
+                while True:
+                    raw = await r.content.readline()
+                    if not raw:
+                        break
+                    line = raw.rstrip(b"\r\n").decode("utf-8", errors="replace")
+                    if not line:
+                        current_event = None
                         continue
-                    try:
-                        data = json.loads(data_str)
-                    except json.JSONDecodeError:
+                    if line.startswith("event:"):
+                        current_event = line[6:].strip()
                         continue
-                    chunks = translator.translate(current_event or "", data)
-                    for ch in chunks:
-                        if streaming:
-                            await _write_sse_chunk(response, ch)
-                        else:
-                            nonlocal_chunks.append(ch)
+                    if line.startswith("data:"):
+                        data_str = line[5:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        try:
+                            data = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        chunks = translator.translate(current_event or "", data)
+                        for ch in chunks:
+                            if streaming:
+                                await _write_sse_chunk(response, ch)
+                            else:
+                                nonlocal_chunks.append(ch)
         if streaming:
             await response.write(b"data: [DONE]\n\n")
         else:
@@ -533,8 +487,7 @@ async def handle_chat_completions(request: web.Request) -> web.StreamResponse:
         log.exception("proxy error")
         if streaming:
             err_chunk = translator._envelope(
-                {"content": f"[proxy: {e}]"},
-                finish_reason="stop",
+                {"content": f"[proxy: {e}]"}, finish_reason="stop",
             )
             await _write_sse_chunk(response, err_chunk)
             await response.write(b"data: [DONE]\n\n")
@@ -574,20 +527,16 @@ def _coalesce_chunks(chunks: list[dict], chat_id: str, model: str) -> dict:
             usage = ch["usage"]
         choice = (ch.get("choices") or [{}])[0]
         delta = choice.get("delta") or {}
-        if delta.get("content"):
+        if "content" in delta and delta["content"]:
             content_parts.append(delta["content"])
-        if delta.get("reasoning_content"):
+        if "reasoning_content" in delta and delta["reasoning_content"]:
             reasoning_parts.append(delta["reasoning_content"])
         for tc in delta.get("tool_calls") or []:
             idx = tc.get("index", 0)
-            slot = tool_calls_by_index.setdefault(
-                idx,
-                {
-                    "id": "",
-                    "type": "function",
-                    "function": {"name": "", "arguments": ""},
-                },
-            )
+            slot = tool_calls_by_index.setdefault(idx, {
+                "id": "", "type": "function",
+                "function": {"name": "", "arguments": ""},
+            })
             if tc.get("id"):
                 slot["id"] = tc["id"]
             fn = tc.get("function") or {}
@@ -607,29 +556,23 @@ def _coalesce_chunks(chunks: list[dict], chat_id: str, model: str) -> dict:
         # carry the field; this only matters for the non-streaming fallback.
         message["reasoning_content"] = "".join(reasoning_parts)
     if tool_calls_by_index:
-        message["tool_calls"] = [
-            tool_calls_by_index[i] for i in sorted(tool_calls_by_index)
-        ]
+        message["tool_calls"] = [tool_calls_by_index[i] for i in sorted(tool_calls_by_index)]
     return {
         "id": chat_id,
         "object": "chat.completion",
         "model": model,
-        "choices": [
-            {
-                "index": 0,
-                "message": message,
-                "finish_reason": finish_reason or "stop",
-            }
-        ],
-        "usage": usage
-        or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "finish_reason": finish_reason or "stop",
+        }],
+        "usage": usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     }
 
 
 # ──────────────────────────────────────────────────────────────────────
 # /v1/responses passthrough (for clients that already speak Responses API)
 # ──────────────────────────────────────────────────────────────────────
-
 
 def _truncate_responses_input(body: dict, max_bytes: int = 800_000) -> int:
     """In-place trim `body['input']` from the head until the serialized body
@@ -681,7 +624,6 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
     try:
         body = await request.json()
     except Exception as e:
-        log.warning("responses: rejecting unparsable request body", exc_info=True)
         return web.json_response({"error": f"bad json: {e}"}, status=400)
 
     raw_model = body.get("model", "")
@@ -689,11 +631,7 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
         body["model"] = raw_model.split("/", 1)[-1]
 
     reasoning = body.get("reasoning")
-    if (
-        isinstance(reasoning, dict)
-        and reasoning.get("effort")
-        and not reasoning.get("summary")
-    ):
+    if isinstance(reasoning, dict) and reasoning.get("effort") and not reasoning.get("summary"):
         reasoning["summary"] = "auto"
 
     # ChatGPT's private /backend-api/codex/responses endpoint rejects the
@@ -709,9 +647,7 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
     # Trim oldest history if the body would 413 upstream (see helper docstring).
     dropped = _truncate_responses_input(body)
     if dropped:
-        log.warning(
-            "responses: trimmed %d oldest input items to fit body size", dropped
-        )
+        log.warning("responses: trimmed %d oldest input items to fit body size", dropped)
 
     streaming = bool(body.get("stream"))
     response = web.StreamResponse(
@@ -726,60 +662,53 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
     async def proxy(retry_on_401: bool = True) -> int:
         headers = _build_headers(auth)
         timeout = aiohttp.ClientTimeout(
-            sock_connect=30,
-            sock_read=600,
-            connect=30,
-            total=None,
+            sock_connect=30, sock_read=600, connect=30, total=None,
         )
-        async with (
-            aiohttp.ClientSession(timeout=timeout) as session,
-            session.post(
-                UPSTREAM_URL,
-                headers=headers,
-                json=body,
-            ) as r,
-        ):
-            if r.status == 401 and retry_on_401:
-                log.warning("upstream 401 — reloading auth.json")
-                auth.reload()
-                return await proxy(retry_on_401=False)
-            if r.status >= 400:
-                body_bytes = await r.read()
-                log.error("upstream %d: %s", r.status, body_bytes[:500])
-                if streaming:
-                    # Emit a properly-typed Responses-API event so the
-                    # client's ai-sdk parser doesn't choke on schema
-                    # validation. Without a `type` field, ai-sdk's
-                    # zod-style validator throws
-                    # "Type validation failed: Value: {error:...}" and
-                    # the whole OpenCode session dies. `response.failed`
-                    # is the documented terminal event for failed runs.
-                    err_payload = body_bytes.decode(errors="replace")[:1000]
-                    failed_event = {
-                        "type": "response.failed",
-                        "response": {
-                            "id": "resp_proxy_error",
-                            "object": "response",
-                            "status": "failed",
-                            "error": {
-                                "code": f"upstream_{r.status}",
-                                "message": err_payload,
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                UPSTREAM_URL, headers=headers, json=body,
+            ) as r:
+                if r.status == 401 and retry_on_401:
+                    log.warning("upstream 401 — reloading auth.json")
+                    auth.reload()
+                    return await proxy(retry_on_401=False)
+                if r.status >= 400:
+                    body_bytes = await r.read()
+                    log.error("upstream %d: %s", r.status, body_bytes[:500])
+                    if streaming:
+                        # Emit a properly-typed Responses-API event so the
+                        # client's ai-sdk parser doesn't choke on schema
+                        # validation. Without a `type` field, ai-sdk's
+                        # zod-style validator throws
+                        # "Type validation failed: Value: {error:...}" and
+                        # the whole OpenCode session dies. `response.failed`
+                        # is the documented terminal event for failed runs.
+                        err_payload = body_bytes.decode(errors="replace")[:1000]
+                        failed_event = {
+                            "type": "response.failed",
+                            "response": {
+                                "id": "resp_proxy_error",
+                                "object": "response",
+                                "status": "failed",
+                                "error": {
+                                    "code": f"upstream_{r.status}",
+                                    "message": err_payload,
+                                },
                             },
-                        },
-                    }
-                    await response.write(b"event: response.failed\n")
-                    await response.write(
-                        f"data: {json.dumps(failed_event)}\n\n".encode()
-                    )
-                    await response.write(b"data: [DONE]\n\n")
-                else:
-                    await response.write(body_bytes)
-                return r.status
-            # Pass through SSE bytes verbatim — OpenCode already parses
-            # native Responses-API events, no translation needed.
-            async for chunk in r.content.iter_any():
-                if chunk:
-                    await response.write(chunk)
+                        }
+                        await response.write(b"event: response.failed\n")
+                        await response.write(
+                            f"data: {json.dumps(failed_event)}\n\n".encode()
+                        )
+                        await response.write(b"data: [DONE]\n\n")
+                    else:
+                        await response.write(body_bytes)
+                    return r.status
+                # Pass through SSE bytes verbatim — OpenCode already parses
+                # native Responses-API events, no translation needed.
+                async for chunk in r.content.iter_any():
+                    if chunk:
+                        await response.write(chunk)
         return 200
 
     try:
@@ -787,7 +716,7 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
     except Exception as e:
         log.exception("responses-proxy error")
         if streaming:
-            await response.write(f'data: {{"error":"proxy {e}"}}\n\n'.encode())
+            await response.write(f"data: {{\"error\":\"proxy {e}\"}}\n\n".encode())
             await response.write(b"data: [DONE]\n\n")
         else:
             await response.write(json.dumps({"error": str(e)}).encode())
@@ -799,37 +728,31 @@ async def handle_responses(request: web.Request) -> web.StreamResponse:
 # Health + models endpoints (LiteLLM probes /models before /chat/completions)
 # ──────────────────────────────────────────────────────────────────────
 
-
-async def handle_models(_request: web.Request) -> web.Response:
+async def handle_models(request: web.Request) -> web.Response:
     """Minimal /v1/models response so LiteLLM's pre-flight probe passes."""
-    return web.json_response(
-        {
-            "object": "list",
-            "data": [
-                {"id": "gpt-5.5", "object": "model", "owned_by": "openai"},
-                {"id": "gpt-5", "object": "model", "owned_by": "openai"},
-                {"id": "gpt-4.1", "object": "model", "owned_by": "openai"},
-            ],
-        }
-    )
+    return web.json_response({
+        "object": "list",
+        "data": [
+            {"id": "gpt-5.5", "object": "model", "owned_by": "openai"},
+            {"id": "gpt-5", "object": "model", "owned_by": "openai"},
+            {"id": "gpt-4.1", "object": "model", "owned_by": "openai"},
+        ],
+    })
 
 
 async def handle_health(request: web.Request) -> web.Response:
     auth: AuthCache = request.app["auth"]
-    return web.json_response(
-        {
-            "ok": True,
-            "account_id": auth.account_id,
-            "access_token_len": len(auth.access_token),
-            "upstream": UPSTREAM_URL,
-        }
-    )
+    return web.json_response({
+        "ok": True,
+        "account_id": auth.account_id,
+        "access_token_len": len(auth.access_token),
+        "upstream": UPSTREAM_URL,
+    })
 
 
 # ──────────────────────────────────────────────────────────────────────
 # Entry point
 # ──────────────────────────────────────────────────────────────────────
-
 
 async def run_proxy(host: str, port: int, auth_path: Path) -> None:
     logging.basicConfig(

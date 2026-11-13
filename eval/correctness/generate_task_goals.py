@@ -21,12 +21,10 @@ Usage:
     # All under tasks (skipping ones that already have canonical_goals.json):
     .venv/bin/python -m eval.correctness.generate_task_goals --all
 """
-
 from __future__ import annotations
 
 import argparse
 import asyncio
-import importlib
 import json
 import logging
 import os
@@ -38,8 +36,10 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from eval.correctness.sandbox import (
+from eval.correctness.sandbox import (  # noqa: E402
+    JUDGE_TIMEOUT_SEC,
     JudgeInputs,
+    JudgeRunResult,
     judge_timeout_for_task,
     run_judge_in_e2b,
 )
@@ -67,30 +67,19 @@ def load_oracle_patch(task_dir: Path) -> str:
     if sess.exists():
         sys.path.insert(0, str(REPO_ROOT / "data-pipeline" / "src"))
         try:
-            # Imported dynamically: data-pipeline/src is added to sys.path above
-            # and is not part of the type-checked tree.
-            agent_session = importlib.import_module("agent_session")
-            s = agent_session.AgentSession.load(sess)
+            from agent_session import AgentSession  # type: ignore
+            s = AgentSession.load(sess)
             patch = s.grading_patch or ""
             if patch:
                 return patch
-        except ImportError as e:
-            log.warning("agent_session load failed for %s: %s", task_dir.name, e)
         except Exception as e:
-            log.warning(
-                "agent_session load failed for %s: %s",
-                task_dir.name,
-                e,
-                exc_info=True,
-            )
+            log.warning("agent_session load failed for %s: %s", task_dir.name, e)
     rp = task_dir / "reference_patch.json"
     if rp.exists():
         try:
             return json.loads(rp.read_text()).get("patch", "") or ""
-        except (OSError, ValueError, AttributeError):
-            log.debug(
-                "reference_patch.json unreadable for %s", task_dir.name, exc_info=True
-            )
+        except Exception:
+            pass
     return ""
 
 
@@ -104,7 +93,7 @@ def load_tests_files(task_dir: Path) -> dict[str, bytes]:
         if f.is_file():
             try:
                 out[f.name] = f.read_bytes()
-            except OSError as e:
+            except Exception as e:
                 log.debug("skip tests/%s: %s", f.name, e)
     return out
 
@@ -133,20 +122,15 @@ def load_user_dialogue_fallback(task_dir: Path) -> str:
                 f"Schema: {intents.get('schema_version', '?')}, "
                 f"n_oracle_turns_in: {intents.get('n_oracle_turns_in', '?')}\n\n"
             )
-            for it in intents.get("intents") or []:
+            for it in (intents.get("intents") or []):
                 parts.append(
                     f"## intent_{it.get('intent_id')} "
                     f"(turn {it.get('source_turn')}, kind={it.get('intent_kind')})\n"
                     f"  {it.get('text', '').strip()}\n"
-                    f'  (verbatim: "{(it.get("verbatim_excerpt") or "").strip()[:200]}")\n'
+                    f"  (verbatim: \"{(it.get('verbatim_excerpt') or '').strip()[:200]}\")\n"
                 )
         except Exception as e:
-            log.warning(
-                "oracle_intents.json load failed for %s: %s",
-                task_dir.name,
-                e,
-                exc_info=True,
-            )
+            log.warning("oracle_intents.json load failed for %s: %s", task_dir.name, e)
 
     sess_path = task_dir / "oracle_session.jsonl"
     if sess_path.exists():
@@ -158,8 +142,7 @@ def load_user_dialogue_fallback(task_dir: Path) -> str:
                         continue
                     try:
                         d = json.loads(line)
-                    except ValueError:
-                        log.debug("skip malformed session line %d", i, exc_info=True)
+                    except Exception:
                         continue
                     msg = (d.get("user_message") or "").strip()
                     if msg:
@@ -169,24 +152,15 @@ def load_user_dialogue_fallback(task_dir: Path) -> str:
                 parts.append("\n# Verbatim user turns (from oracle_session.jsonl)\n\n")
                 parts.append("\n\n".join(user_msgs))
         except Exception as e:
-            log.warning(
-                "oracle_session.jsonl turn dump failed for %s: %s",
-                task_dir.name,
-                e,
-                exc_info=True,
-            )
+            log.warning("oracle_session.jsonl turn dump failed for %s: %s", task_dir.name, e)
 
     return "".join(parts)
 
 
 def build_inputs(task_dir: Path) -> JudgeInputs | None:
     """Assemble JudgeInputs for phase-1 (decomposition) on this task."""
-    readme = (
-        (task_dir / "README.md").read_text()
-        if (task_dir / "README.md").exists()
-        else ""
-    )
-    usp = task_dir / "user_simulation_prompt.md"
+    readme = (task_dir / "README.md").read_text() if (task_dir / "README.md").exists() else ""
+    usp = (task_dir / "user_simulation_prompt.md")
     user_sim = usp.read_text() if usp.exists() else ""
 
     oracle = load_oracle_patch(task_dir)
@@ -206,11 +180,10 @@ def build_inputs(task_dir: Path) -> JudgeInputs | None:
             return None
         log.info(
             "%s: oracle patch missing — building rubric from user-intent fallback (%d chars)",
-            task_dir.name,
-            len(user_dialogue),
+            task_dir.name, len(user_dialogue),
         )
 
-    test_sh = task_dir / "tests" / "test.sh"
+    test_sh = (task_dir / "tests" / "test.sh")
     test_sh_text = test_sh.read_text() if test_sh.exists() else ""
 
     return JudgeInputs(
@@ -252,9 +225,8 @@ def validate_rubric(rubric: dict) -> list[str]:
     return warnings
 
 
-async def generate_one(
-    task_dir: Path, oauth_token: str, api_key: str | None, force: bool
-) -> dict:
+async def generate_one(task_dir: Path, oauth_token: str, api_key: str | None,
+                       force: bool) -> dict:
     """Phase-1 generate for a single task. Returns a summary dict."""
     out_path = task_dir / "canonical_goals.json"
     result: dict[str, Any] = {
@@ -283,7 +255,6 @@ async def generate_one(
             api_key=api_key,
         )
     except Exception as e:
-        log.debug("[%s] phase-1 sandbox failed", task_dir.name, exc_info=True)
         result["status"] = "sandbox_failed"
         result["error"] = str(e)[:500]
         return result
@@ -310,30 +281,19 @@ async def generate_one(
     out_path.write_text(json.dumps(rubric, indent=2, ensure_ascii=False) + "\n")
     result["status"] = "ok"
     result["n_goals"] = len(rubric.get("completeness_goals", []))
-    log.info(
-        "[%s] OK — %d goals → %s  (%.1fs)",
-        task_dir.name,
-        result["n_goals"],
-        result["out_path"],
-        elapsed,
-    )
+    log.info("[%s] OK — %d goals → %s  (%.1fs)",
+             task_dir.name, result["n_goals"], result["out_path"], elapsed)
     return result
 
 
 async def amain():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument(
-        "--tasks", nargs="+", help="Specific task names (e.g. cli-task-2a55af)"
-    )
+    ap.add_argument("--tasks", nargs="+", help="Specific task names (e.g. cli-task-2a55af)")
     ap.add_argument("--all", action="store_true", help="All tasks under tasks/")
     ap.add_argument("--tasks-root", type=Path, default=TASKS_DIR)
     ap.add_argument("--workers", type=int, default=5, help="Parallel sandbox count")
-    ap.add_argument(
-        "--force", action="store_true", help="Overwrite existing canonical_goals.json"
-    )
-    ap.add_argument(
-        "--summary", type=Path, default=None, help="Write JSON summary to this path"
-    )
+    ap.add_argument("--force", action="store_true", help="Overwrite existing canonical_goals.json")
+    ap.add_argument("--summary", type=Path, default=None, help="Write JSON summary to this path")
     args = ap.parse_args()
 
     if not args.tasks and not args.all:
@@ -351,11 +311,7 @@ async def amain():
     oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
     if not (api_key or oauth_token):
         sys.exit("ERROR: need ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN")
-    auth_kind = (
-        "ANTHROPIC_API_KEY (pay-per-token)"
-        if api_key
-        else "CLAUDE_CODE_OAUTH_TOKEN (subscription)"
-    )
+    auth_kind = "ANTHROPIC_API_KEY (pay-per-token)" if api_key else "CLAUDE_CODE_OAUTH_TOKEN (subscription)"
     log.info("judge auth: %s", auth_kind)
     log.info("phase-1 over %d task(s), workers=%d", len(task_dirs), args.workers)
 
@@ -369,28 +325,19 @@ async def amain():
 
     # Status tally
     from collections import Counter
-
     tally = Counter(r.get("status", "?") for r in results)
     log.info("done: %s", dict(tally))
 
     if args.summary:
-        args.summary.write_text(
-            json.dumps(
-                {
-                    "tasks": [r["task"] for r in results],
-                    "results": results,
-                    "tally": dict(tally),
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
+        args.summary.write_text(json.dumps({
+            "tasks": [r["task"] for r in results],
+            "results": results,
+            "tally": dict(tally),
+        }, indent=2, ensure_ascii=False))
         log.info("summary → %s", args.summary)
 
     # Exit non-zero if any task ended in a failure status
-    if tally.get("ok", 0) < len(
-        [r for r in results if r["status"] != "skipped_existing"]
-    ):
+    if tally.get("ok", 0) < len([r for r in results if r["status"] != "skipped_existing"]):
         return 1
     return 0
 

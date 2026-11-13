@@ -19,31 +19,3 @@ package = false
 
 [tool.uv.sources]
 harbor = { path = "external/harbor", editable = true }
-
-[dependency-groups]
-dev = [
-    "actionlint-py>=1.7.12.25",
-    "prek>=0.5.4",
-    "ruff>=0.16.9,<0.17",
-    "shellcheck-py>=0.11.0.1",
-    "ty>=0.0.84",
-    "typos>=1.50.3",
-    "zizmor==1.30.1",  # matches the ci action; 1.31+ flags the shared claude.yml caller
-]
-
-[tool.ruff]
-extend = ".github/lint/ruff.toml"
-target-version = "py312"
-# Task directories are benchmark data and external/ is vendored harbor; both are
-# kept byte-for-byte, so lint leaves them alone.
-extend-exclude = ["tasks", "external"]
-
-[tool.ruff.lint.extend-per-file-ignores]
-# Command-line entry points: printing progress and results is their job.
-"launch.py" = ["T201"]
-"src/run_eval.py" = ["T201"]
-"src/runner.py" = ["T201"]
-"src/eval_infra_sentinel.py" = ["T201"]
-"eval/run_eval.py" = ["T201"]
-"eval/correctness/{build_template,run_batch}.py" = ["T201"]
-"eval/user_behavior/{adjudicate_3way,coverage_one,extract_intents,tag_messages}.py" = ["T201"]
