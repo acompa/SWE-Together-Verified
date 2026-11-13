@@ -218,57 +218,67 @@ nlines() {
 # `static_cast<unsigned>` lambda-capture pattern as evidence of the fix.
 # ---------------------------------------------------------------------------
 
+# MLE-84 (group C): the reward scores only what the instruction's compile
+# error asks for: A (0.30), B (0.30) and E (0.40, relaxed to the same rule as
+# the emitted gate_e: all getResult sites clean OR an explicit
+# static_cast<unsigned> wrapping a getResult call, the shape the session and
+# reference use). C/D/F are still computed but weigh 0; the emitted gates
+# already label them "bonus: not required by instruction".
+HAS_GETRESULT_CAST=0
+if grep -qE 'getResult\(\s*static_cast<\s*unsigned\s*>\s*\(' "$FILE" 2>/dev/null; then
+    HAS_GETRESULT_CAST=1
+fi
+
 # Helper: does the source text show the lambda-capture-cast pattern?
 HAS_LAMBDA_CAPTURE_CAST=0
 if grep -qE "idx\s*=\s*static_cast<\s*unsigned\s*>\s*\(\s*idx\s*\)" "$FILE" 2>/dev/null; then
     HAS_LAMBDA_CAPTURE_CAST=1
 fi
 
-# Gate A (0.20): the literal compile-error site — lowerBarrier idx narrowing
+# Gate A (0.30): the literal compile-error site — lowerBarrier idx narrowing
 # fixed via either explicit cast at call OR via lambda-capture cast.
 GATE_A=0
 if all_clean "$WORK/exprs/barrier.txt" "unsigned" \
    || [ "$HAS_LAMBDA_CAPTURE_CAST" = "1" ]; then
     GATE_A=1
-    add_reward 0.20
+    add_reward 0.30
 fi
 
-# Gate B (0.20): the parallel site — lowerCallOp idx narrowing fixed via
+# Gate B (0.30): the parallel site — lowerCallOp idx narrowing fixed via
 # either explicit cast at call OR via lambda-capture cast (same lambda).
 GATE_B=0
 if all_clean "$WORK/exprs/callop.txt" "unsigned" \
    || [ "$HAS_LAMBDA_CAPTURE_CAST" = "1" ]; then
     GATE_B=1
-    add_reward 0.20
+    add_reward 0.30
 fi
 
-# Gate C (0.09): GEPArg(j) — int32_t narrowing, distinct target type.
+# Gate C (0, informational): GEPArg(j) — int32_t narrowing, distinct target type.
 GATE_C=0
 if all_clean "$WORK/exprs/geparg.txt" "int32_t"; then
     GATE_C=1
-    add_reward 0.09
 fi
 
-# Gate D (0.09): toErase.set(i) — BitVector::set takes unsigned.
+# Gate D (0, informational): toErase.set(i) — BitVector::set takes unsigned.
 GATE_D=0
 if all_clean "$WORK/exprs/toerase.txt" "unsigned"; then
     GATE_D=1
-    add_reward 0.09
 fi
 
-# Gate E (0.20): op->getResult(i).{replaceAllUsesWith,setType} — unsigned.
+# Gate E (0.40): op->getResult(i).{replaceAllUsesWith,setType} — unsigned.
 # The original session also fixed the convertOpTypes getResult call at line 249.
 GATE_E=0
 if all_clean "$WORK/exprs/getresult.txt" "unsigned"; then
     GATE_E=1
-    add_reward 0.20
+fi
+if [ "$GATE_E" = "1" ] || [ "$HAS_GETRESULT_CAST" = "1" ]; then
+    add_reward 0.40
 fi
 
-# Gate F (0.09): region->getArgument(i).replaceAllUsesWith — unsigned.
+# Gate F (0, informational): region->getArgument(i).replaceAllUsesWith — unsigned.
 GATE_F=0
 if all_clean "$WORK/exprs/getarg.txt" "unsigned"; then
     GATE_F=1
-    add_reward 0.09
 fi
 
 # ---------------------------------------------------------------------------
@@ -288,12 +298,9 @@ revert() {
     REWARD=$(awk -v a="$REWARD" -v b="$1" 'BEGIN{printf "%.6f", a-b}')
 }
 
-if [ "$NB" -lt 1 ] && [ "$GATE_A" = "1" ]; then revert 0.20; fi
-if [ "$NC" -lt 1 ] && [ "$GATE_B" = "1" ]; then revert 0.20; fi
-if [ "$NG" -lt 1 ] && [ "$GATE_C" = "1" ]; then revert 0.09; fi
-if [ "$NTE" -lt 1 ] && [ "$GATE_D" = "1" ]; then revert 0.09; fi
-if [ "$NGR" -lt 1 ] && [ "$GATE_E" = "1" ]; then revert 0.20; fi
-if [ "$NGA" -lt 1 ] && [ "$GATE_F" = "1" ]; then revert 0.09; fi
+if [ "$NB" -lt 1 ] && [ "$GATE_A" = "1" ]; then revert 0.30; fi
+if [ "$NC" -lt 1 ] && [ "$GATE_B" = "1" ]; then revert 0.30; fi
+if [ "$NGR" -lt 1 ] && { [ "$GATE_E" = "1" ] || [ "$HAS_GETRESULT_CAST" = "1" ]; }; then revert 0.40; fi
 
 # Floor REWARD at 0
 NEG=$(awk -v r="$REWARD" 'BEGIN{print (r<0)?1:0}')
@@ -330,10 +337,7 @@ fi
 # gate_e: accept either ALL getResult sites clean (strict), OR at least one
 # explicit static_cast<unsigned> wrapping a getResult call (canonical PR shape,
 # which only fixed the one site at convertOpTypes line 249).
-HAS_GETRESULT_CAST=0
-if grep -qE 'getResult\(\s*static_cast<\s*unsigned\s*>\s*\(' "$FILE" 2>/dev/null; then
-    HAS_GETRESULT_CAST=1
-fi
+# (HAS_GETRESULT_CAST is computed above, before the legacy reward.)
 if [ "$GATE_E" = "1" ] || [ "$HAS_GETRESULT_CAST" = "1" ]; then
     emit_gate "gate_e_getresult" true "op->getResult(i) clean OR explicit static_cast<unsigned>(i) wrapping a getResult call"
 else
