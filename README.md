@@ -44,7 +44,7 @@ cp .env.example .env     # then fill in the keys you need (table below)
 
 Run everything below with the project venv (`.venv/bin/python`) so harbor is importable.
 
-You also need either an **E2B** account (cloud sandboxes, scales to 100+ concurrent) or local **Docker** (`--env-type docker`). Task images are pulled from `ghcr.io/togetherbench/*`.
+You also need either an **E2B** account (cloud sandboxes, scales to 100+ concurrent) or local **Docker** (`--env-type docker`). Task images are pulled from `ghcr.io/togetherbench/*`. The `hyperswitch-*` and `pi-mono-*` tasks pin no prebuilt image: their `environment/Dockerfile` adds verifier fixes on top of the published image, so the sandbox provider builds it on first use (for these tasks the Hugging Face row's `docker_image` is the base, not the final environment).
 
 ### 2. Launch run
 

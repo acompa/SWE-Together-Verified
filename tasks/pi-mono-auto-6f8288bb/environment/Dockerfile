@@ -1,61 +1,35 @@
-FROM ubuntu:24.04
+# Agent and verifier image for pi-mono-auto-6f8288bb (SWE-Together-Verified, MLE-86).
+#
+# Built on the prebuilt task image this task pinned at upstream 811a70a,
+# referenced by digest so the build is reproducible. That image already holds
+# the checkout at the base commit and the git seal; the recipe that produced
+# it is in this file's git history.
+FROM ghcr.io/togetherbench/multi-user-turn-codebench/pi-mono-auto-6f8288bb:ec87a685b3fd@sha256:074117c856a6c4ffd2a3191b8ce2062f9ee3484440fd2c6db14cd7b0fa6fd005
 
-# Inlined from base_images/pi-mono/Dockerfile (round-5 fix #139): the
-# private `ghcr.io/togetherbench/togetherbench/pi-mono-dev:latest` base
-# image is at a commit that already contains the session's fix, and we
-# can't rebuild it without GHCR push permissions. Inlining the base steps
-# here makes the thin-child self-contained — no private-registry dependency
-# → builds via E2B `from_dockerfile()` with no auth needed.
+# /workspace/pi-mono belongs to `agent`, but tests/test.sh runs as root, and
+# git refuses a repository owned by another user. Every bare `git diff` or
+# `git show` in test.sh then returned nothing, so diff-scoped gates (such as
+# "typecheck the changed .ts files") passed without checking anything.
+RUN git config --system --add safe.directory '*'
 
-ENV DEBIAN_FRONTEND=noninteractive
-ENV LANG=C.UTF-8
-ENV LC_ALL=C.UTF-8
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    git curl ca-certificates build-essential tmux unzip python3 sudo \
-    && rm -rf /var/lib/apt/lists/*
-
-# Node.js 20 + Bun 1.3.13 + tsx 4 (matches base_images/pi-mono/Dockerfile).
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y nodejs \
-    && rm -rf /var/lib/apt/lists/*
-RUN npm install -g bun@1.3.13 tsx@4
-
-# Non-root agent user (required by claude-code's --dangerously-skip-permissions).
-RUN useradd -m -s /bin/bash agent && \
-    echo "agent ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers && \
-    mkdir -p /installed-agent && chown agent:agent /installed-agent
-
-RUN mkdir -p /workspace /logs/verifier && \
-    chown -R agent:agent /workspace /logs/verifier
-
-WORKDIR /workspace
-
-RUN git config --global user.email "agent@test.com" && \
-    git config --global user.name "Test Agent"
-
-# Pre-install Claude Code CLI v2.1.108 (pinned for benchmark reproducibility).
-RUN curl -fsSL https://claude.ai/install.sh | bash -s -- 2.1.108
-ENV PATH="/root/.local/bin:$PATH"
-
-# Per-task: hard-checkout BASE_COMMIT instead of the silent
-# `git fetch ... || true` pattern that left thin-children at
-# pi-mono-dev:latest HEAD.
-ARG BASE_COMMIT=42579dd9230a0efcf8c8805d0a26bdb2b9075e80
-RUN set -e && \
-    cd /workspace && \
-    git clone https://github.com/badlogic/pi-mono.git pi-mono && \
-    cd pi-mono && \
-    git checkout ${BASE_COMMIT} && \
-    git remote remove origin 2>/dev/null || true && \
-    git for-each-ref --format='delete %(refname)' refs/heads refs/remotes refs/tags | git update-ref --stdin && \
-    rm -f .git/FETCH_HEAD .git/ORIG_HEAD .git/packed-refs && \
-    git reflog expire --expire=now --all && \
-    git gc --prune=now --aggressive && \
-    BASE_TS=$(git show -s --format=%ci HEAD) && \
-    AFTER_TS=$(date -d "$BASE_TS + 1 second" '+%Y-%m-%d %H:%M:%S') && \
-    [ "$(git log --oneline --all --since="$AFTER_TS" | wc -l)" -eq 0 ] || { echo "LEAK: future commits reachable" >&2; exit 1; } && \
-    npm ci --ignore-scripts 2>/dev/null || true && \
+# The base recipe ran `npm ci --ignore-scripts 2>/dev/null || true` and no
+# build. At this base commit package-lock.json is out of sync with
+# package.json, so `npm ci` failed silently: no node_modules, and the
+# workspace packages (pi-ai, pi-agent-core, ...) were never built, so the
+# test suites could not load. Install from the lockfile with `npm install`
+# (then restore the lockfile it rewrites), build every workspace package in
+# the order of the root `build` script, and fail the image build on any
+# error. pi-ai is compiled with tsgo directly: its `build` script first
+# regenerates src/models.generated.ts from live provider APIs, which would
+# change a tracked file and make the build non-reproducible.
+RUN set -eux; \
+    cd /workspace/pi-mono; \
+    npm install --ignore-scripts --no-audit --no-fund; \
+    git checkout -- package-lock.json; \
+    (cd packages/tui && npm run build); \
+    (cd packages/ai && npx tsgo -p tsconfig.build.json); \
+    for p in agent coding-agent mom web-ui pods; do (cd "packages/$p" && npm run build); done; \
+    test -z "$(git status --porcelain)"; \
     chown -R agent:agent /workspace/pi-mono
 
 WORKDIR /workspace/pi-mono
