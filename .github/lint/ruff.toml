@@ -1,0 +1,36 @@
+# Shared ruff rules for every Not Diamond repo. Edit this file only in
+# Not-Diamond/ai-infrastructure (.github/lint/ruff.toml). Each repo holds an exact copy at
+# .github/lint/ruff.toml, which its pyproject.toml extends; the ci action's
+# lint-config check fails when the copy differs. Repo-specific settings
+# (target-version, line-length, extend-per-file-ignores) go in pyproject.toml.
+required-version = "~=0.16.9" # ruff's default rules change between minor versions
+
+[lint]
+# Added to ruff's default rules (413 in 0.16). `select` would replace them.
+extend-select = [
+  "I",      # import order
+  "B",      # bugbear: likely bugs
+  "UP",     # pyupgrade: syntax for the target Python version
+  "C4",     # comprehensions
+  "RUF",    # ruff's own rules, including RUF100 (unused noqa)
+  "PGH",    # PGH003/PGH004: noqa and type: ignore must name a rule
+  "T20",    # leftover print debugging
+  "ERA001", # commented-out code
+  "DTZ",    # datetimes without a time zone
+  "TRY",    # exception handling
+  "ARG",    # unused arguments
+]
+ignore = [
+  "E501",   # the formatter owns line length
+  "TRY003", # long messages in raise
+]
+
+[lint.per-file-ignores]
+# Ruff resolves these from this file's folder, two levels below the repo root.
+"../../**/tests/**" = ["ARG", "T20", "S101", "ERA001"]
+"../../**/test_*.py" = ["ARG", "T20", "S101", "ERA001"]
+"../../**/conftest.py" = ["ARG", "T20", "S101", "ERA001"]
+# Command-line tools print on purpose.
+"../../**/scripts/**" = ["T20"]
+"../../**/cli/**" = ["T20"]
+"../../**/cli.py" = ["T20"]

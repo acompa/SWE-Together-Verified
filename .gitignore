@@ -15,3 +15,7 @@ hf_dataset/
 
 # OS
 .DS_Store
+
+# Vendored harbor's own workflows never run here. Listing them keeps the ci
+# action's `zizmor .` (built-in workflows check) out of them; they stay tracked.
+external/harbor/.github/

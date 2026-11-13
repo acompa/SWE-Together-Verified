@@ -1,0 +1,22 @@
+# Checks for Not-Diamond/ai-infrastructure's ci action, run in Modal sandboxes
+# with no network (.github/workflows/ci.yml). The action adds secrets,
+# workflows, typos, shellcheck, test-tampering and lint-config. List them locally with:
+#   GITHUB_WORKSPACE=$PWD uv run --script ../ai-infrastructure/.github/actions/ci/ci.py --list
+
+[image]
+# pyproject.toml requires Python <3.13 and the action's images run 3.13, so
+# `uv_sync` can't be used: setup installs Python 3.12 with uv and syncs into
+# /opt/venv instead. harbor (external/) is a path dependency whose source isn't
+# in the image yet; its dependencies are installed and ty finds its source in
+# the checkout. The uv version matches the lockfile job in ci.yml.
+files = ["pyproject.toml", "uv.lock"]
+setup = [
+  "pip install uv==0.13.1",
+  "UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --python 3.12 --no-install-project --no-install-package harbor",
+]
+env = { UV_PYTHON_INSTALL_DIR = "/opt/uv-python", UV_PROJECT_ENVIRONMENT = "/opt/venv", UV_OFFLINE = "1" }
+
+[checks.lint]
+# ruff, ty and the builtin hooks. typos, zizmor, actionlint and shellcheck are
+# also the action's built-in checks; betterleaks is its `secrets` check.
+run = "prek run --all-files --show-diff-on-failure --skip betterleaks --skip typos --skip zizmor --skip actionlint --skip shellcheck"

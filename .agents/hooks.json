@@ -1,0 +1,18 @@
+{
+  "prek-install": {
+    "SessionStart": [
+      { "command": "sh \"$(git rev-parse --show-toplevel)/.github/lint/agent-hook.sh\" start antigravity", "timeout": 120 }
+    ]
+  },
+  "prek-edit": {
+    "PostToolUse": [
+      {
+        "matcher": "write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [{ "command": "sh \"$(git rev-parse --show-toplevel)/.github/lint/agent-hook.sh\" edit antigravity", "timeout": 300 }]
+      }
+    ]
+  },
+  "prek-report": {
+    "PreInvocation": [{ "command": "sh \"$(git rev-parse --show-toplevel)/.github/lint/agent-hook.sh\" pending" }]
+  }
+}
