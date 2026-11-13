@@ -30,19 +30,12 @@ run_upstream_gates() {
 
     mkdir -p /logs/verifier
 
-    # Gate: f2p_upstream_write_error_test
-    local G1=false
-    if (cd "$REPO_DIR" && npx vitest --run --config packages/coding-agent/vitest.config.ts packages/coding-agent/test/write-tool-error.test.ts) >/dev/null 2>&1; then
-        G1=true
-    fi
-    echo "{\"id\": \"f2p_upstream_write_error_test\", \"passed\": $G1, \"detail\": \"vitest write-tool-error.test.ts\"}" >> /logs/verifier/gates.json
-
-    # Gate: f2p_upstream_error_test_in_component
-    local G2=false
-    if grep -q 'isError: true' "$REPO_DIR/packages/coding-agent/test/tool-execution-component.test.ts" 2>/dev/null; then
-        G2=true
-    fi
-    echo "{\"id\": \"f2p_upstream_error_test_in_component\", \"passed\": $G2, \"detail\": \"grep isError:true in tool-execution-component.test.ts\"}" >> /logs/verifier/gates.json
+    # MLE-84 (group C): f2p_upstream_write_error_test and
+    # f2p_upstream_error_test_in_component removed. They required test files
+    # (test/write-tool-error.test.ts, an isError case in
+    # test/tool-execution-component.test.ts) that do not exist at base d37b5a52
+    # and that neither the session nor the upstream fix 46545276 created; the
+    # user never asked for tests.
 
     # Gate: p2p_upstream_component_tests
     local G3=false
@@ -54,7 +47,7 @@ run_upstream_gates() {
     # Recalculate reward incorporating upstream gates
     python3 - <<'PYEOF'
 import json, os, sys
-WEIGHTS = {"f2p_upstream_write_error_test": 0.20, "f2p_upstream_error_test_in_component": 0.20}
+WEIGHTS = {}  # MLE-84: both upstream F2Ps dropped; the inner reward is the score
 P2P_REGRESSION = ["p2p_upstream_component_tests"]
 verdicts = {}
 try:
@@ -282,10 +275,12 @@ add_w() {
     fi
 }
 
-add_w "$TA" 0.21
-add_w "$TB" 0.18
-add_w "$TC" 0.12
-add_w "$TD" 0.09
+# MLE-84: the inner weights were pre-scaled to 0.60 to make room for the two
+# upstream F2Ps, which are now dropped; restored to the documented 0.35/0.30/0.20/0.15.
+add_w "$TA" 0.35
+add_w "$TB" 0.30
+add_w "$TC" 0.20
+add_w "$TD" 0.15
 
 echo "Final reward (before upstream gates): $REWARD"
 echo "$REWARD" > "$REWARD_FILE"
