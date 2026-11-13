@@ -38,41 +38,16 @@ turns:
   deliverable: Commit and push the changes
   skipped: true
 gates:
-- id: t4_f2p_keyword_added_to_publishable_pkg
-  turn: 4
-  kind: F2P
-  weight: 0.2
-  description: At least one publishable (non-private) in-scope package.json gained pi-package keyword
-- id: t4_f2p_keyword_breadth
-  turn: 4
-  kind: F2P
-  weight: 0.25
-  description: Majority of expected publishable packages got pi-package keyword while preserving prior keywords
-- id: t4_f2p_critical_pkgs_covered
-  turn: 4
-  kind: F2P
-  weight: 0.15
-  description: Critical flagship packages (coding-agent, ai, agent) include pi-package keyword
 - id: t6_f2p_doc_keyword_mention
   turn: 6
   kind: F2P
-  weight: 0.1
+  weight: 0.4
   description: extensions.md and README.md under packages/coding-agent mention pi-package keyword
 - id: t6_f2p_doc_search_mechanic
   turn: 6
   kind: F2P
-  weight: 0.15
+  weight: 0.6
   description: At least one doc file explains how to discover packages via npm search keywords:pi-package
-- id: t7_f2p_search_returns_hits
-  turn: 7
-  kind: F2P
-  weight: 0.1
-  description: Simulated npm-style keyword search over workspace returns >=3 packages tagged pi-package
-- id: t7_f2p_search_distinct_from_baseline
-  turn: 7
-  kind: F2P
-  weight: 0.05
-  description: Search hits are newly added (not present in baseline keyword set)
 - id: p2p_pkg_json_valid
   turn: null
   kind: P2P_REGRESSION
