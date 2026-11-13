@@ -28,7 +28,7 @@ dev = [
     "shellcheck-py>=0.11.0.1",
     "ty>=0.0.84",
     "typos>=1.50.3",
-    "zizmor>=1.30.1",
+    "zizmor==1.30.1",  # matches the ci action; 1.31+ flags the shared claude.yml caller
 ]
 
 [tool.ruff]
