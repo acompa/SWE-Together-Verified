@@ -1,11 +1,11 @@
-from .user_agent import UserAgent, UserDecision, UserPersona
 from .agents.user_enabled_agent import UserEnabledTerminus2
+from .user_agent import UserAgent, UserDecision, UserPersona
 
 __all__ = [
     "UserAgent",
     "UserDecision",
-    "UserPersona",
     "UserEnabledTerminus2",
+    "UserPersona",
 ]
 
 # UserEnabledClaudeCode / UserEnabledCodex are not

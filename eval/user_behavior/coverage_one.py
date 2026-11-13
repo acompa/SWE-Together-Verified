@@ -14,6 +14,7 @@ Pipeline:
 
 Output: `<trial_dir>/intent_coverage_verdict.json`
 """
+
 from __future__ import annotations
 
 import argparse
@@ -30,8 +31,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "external" / "harbor" / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "external" / "harbor" / "src"))
 
-from harbor.llms.lite_llm import LiteLLM  # noqa: E402
-from eval.user_behavior.extract_intents import extract_one as extract_intents_one  # noqa: E402
+from harbor.llms.lite_llm import LiteLLM
+
+from eval.user_behavior.extract_intents import (
+    extract_one as extract_intents_one,
+)
 
 SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "coverage_system.md"
 # Default judge: Gemini-3.1-Pro. Calibrated against Opus-4.6 on the v0.5.1 pilot
@@ -49,7 +53,11 @@ class _OAuthLiteLLMShim:
 
     def __init__(self, model_name: str, temperature: float, oauth_token: str):
         # Strip "anthropic/" prefix — API expects raw model name.
-        self._model = model_name.split("/", 1)[1] if model_name.startswith("anthropic/") else model_name
+        self._model = (
+            model_name.split("/", 1)[1]
+            if model_name.startswith("anthropic/")
+            else model_name
+        )
         self._temperature = temperature
         self._oauth = oauth_token
 
@@ -58,7 +66,7 @@ class _OAuthLiteLLMShim:
 
         system_msg = ""
         user_messages: list[dict] = []
-        for m in (message_history or []):
+        for m in message_history or []:
             role = m.get("role")
             content = m.get("content", "")
             if role == "system":
@@ -82,13 +90,14 @@ class _OAuthLiteLLMShim:
             "anthropic-beta": "oauth-2025-04-20",
             "content-type": "application/json",
         }
-        # Retry on transient 429/5xx. 
+        # Retry on transient 429/5xx.
         backoffs = (5, 15, 30, 60, 120, 240)
         async with httpx.AsyncClient(timeout=300.0) as client:
             for i, wait in enumerate((*backoffs, 0)):
                 r = await client.post(
                     "https://api.anthropic.com/v1/messages",
-                    json=body, headers=headers,
+                    json=body,
+                    headers=headers,
                 )
                 if r.status_code == 200:
                     data = r.json()
@@ -96,14 +105,23 @@ class _OAuthLiteLLMShim:
                 if r.status_code in (429, 500, 502, 503, 504) and wait:
                     await asyncio.sleep(wait)
                     continue
-                raise RuntimeError(f"Anthropic OAuth call failed: HTTP {r.status_code}: {r.text[:500]}")
+                raise RuntimeError(
+                    f"Anthropic OAuth call failed: HTTP {r.status_code}: {r.text[:500]}"
+                )
             else:
-                raise RuntimeError(f"Anthropic OAuth call exhausted retries: HTTP {r.status_code}: {r.text[:500]}")
-        text_parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
+                raise RuntimeError(
+                    f"Anthropic OAuth call exhausted retries: HTTP {r.status_code}: {r.text[:500]}"
+                )
+        text_parts = [
+            b.get("text", "")
+            for b in data.get("content", [])
+            if b.get("type") == "text"
+        ]
         text = "".join(text_parts)
 
         class _Resp:
             content = text
+
         return _Resp()
 
 
@@ -114,8 +132,11 @@ def _make_llm(model: str, temperature: float):
     oauth = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
     api_key = os.environ.get("ANTHROPIC_API_KEY", "")
     if model.startswith("anthropic/") and oauth and not api_key:
-        return _OAuthLiteLLMShim(model_name=model, temperature=temperature, oauth_token=oauth)
+        return _OAuthLiteLLMShim(
+            model_name=model, temperature=temperature, oauth_token=oauth
+        )
     return LiteLLM(model_name=model, temperature=temperature)
+
 
 # Score formula (coverage outweighs precision)
 W_COVERAGE = 0.70
@@ -161,24 +182,31 @@ def load_trial_sim_msgs(trial_dir: Path, task_dir: Path | None = None) -> list[d
         if instr.exists():
             itxt = instr.read_text(errors="replace").strip()
             if itxt:
-                out.append({"trial_idx": 0, "turn": 0, "action": "instruction", "text": itxt})
+                out.append(
+                    {"trial_idx": 0, "turn": 0, "action": "instruction", "text": itxt}
+                )
     eps = sorted((trial_dir / "agent").glob("episode-*"))
     for ep in eps:
         ud = ep / "user_decision.json"
-        if not ud.exists(): continue
+        if not ud.exists():
+            continue
         try:
             d = json.loads(ud.read_text())
         except json.JSONDecodeError:
             continue
-        if not d.get("has_message"): continue
+        if not d.get("has_message"):
+            continue
         text = (d.get("content") or "").strip()
-        if not text: continue
-        out.append({
-            "trial_idx": len(out),
-            "turn": d.get("turn"),
-            "action": d.get("action", ""),
-            "text": text,
-        })
+        if not text:
+            continue
+        out.append(
+            {
+                "trial_idx": len(out),
+                "turn": d.get("turn"),
+                "action": d.get("action", ""),
+                "text": text,
+            }
+        )
     return out
 
 
@@ -188,7 +216,7 @@ def build_user_message(intents: list[dict], sim: list[dict]) -> str:
     if intents:
         for it in intents:
             parts.append(
-                f"- intent_id={it['intent_id']} kind={it['intent_kind']} (turn {it.get('source_turn','?')}): "
+                f"- intent_id={it['intent_id']} kind={it['intent_kind']} (turn {it.get('source_turn', '?')}): "
                 f"{it['text']}  |  excerpt: {it['verbatim_excerpt']}"
             )
     else:
@@ -222,7 +250,9 @@ def parse_json(raw: str) -> dict:
     return json.loads(m.group(0))
 
 
-def normalize_match_table(table: dict, n_intents: int, n_trial: int) -> tuple[dict, list[str]]:
+def normalize_match_table(
+    table: dict, n_intents: int, n_trial: int
+) -> tuple[dict, list[str]]:
     """Coerce LLM output into a well-formed table. Returns (table, warnings)."""
     warnings: list[str] = []
 
@@ -233,7 +263,8 @@ def normalize_match_table(table: dict, n_intents: int, n_trial: int) -> tuple[di
 
     seen_ids: dict[int, dict] = {}
     for entry in per_intent:
-        if not isinstance(entry, dict): continue
+        if not isinstance(entry, dict):
+            continue
         iid = entry.get("intent_id")
         if not isinstance(iid, int) or not (0 <= iid < n_intents):
             warnings.append(f"per_intent entry with bad intent_id={iid}")
@@ -246,7 +277,9 @@ def normalize_match_table(table: dict, n_intents: int, n_trial: int) -> tuple[di
         mtidx = entry.get("matched_trial_idx")
         if mtidx is not None:
             if not isinstance(mtidx, int) or not (0 <= mtidx < n_trial):
-                warnings.append(f"intent {iid} matched_trial_idx={mtidx} out of [0,{n_trial})")
+                warnings.append(
+                    f"intent {iid} matched_trial_idx={mtidx} out of [0,{n_trial})"
+                )
                 mtidx = None
         # If null match but high confidence, that's contradictory — zero it
         if mtidx is None and conf > 0:
@@ -265,10 +298,14 @@ def normalize_match_table(table: dict, n_intents: int, n_trial: int) -> tuple[di
             full_per_intent.append(seen_ids[iid])
         else:
             warnings.append(f"intent {iid} missing from response; assumed no-match")
-            full_per_intent.append({
-                "intent_id": iid, "matched_trial_idx": None,
-                "match_confidence": 0.0, "rationale": "missing in LLM output",
-            })
+            full_per_intent.append(
+                {
+                    "intent_id": iid,
+                    "matched_trial_idx": None,
+                    "match_confidence": 0.0,
+                    "rationale": "missing in LLM output",
+                }
+            )
 
     unmatched = table.get("unmatched_trial_msgs") or []
     if not isinstance(unmatched, list):
@@ -276,14 +313,18 @@ def normalize_match_table(table: dict, n_intents: int, n_trial: int) -> tuple[di
         unmatched = []
     cleaned_unmatched = []
     for u in unmatched:
-        if not isinstance(u, dict): continue
+        if not isinstance(u, dict):
+            continue
         ti = u.get("trial_idx")
-        if not isinstance(ti, int) or not (0 <= ti < n_trial): continue
-        cleaned_unmatched.append({
-            "trial_idx": ti,
-            "category": u.get("category", "task-relevant-extra"),
-            "rationale": str(u.get("rationale", ""))[:300],
-        })
+        if not isinstance(ti, int) or not (0 <= ti < n_trial):
+            continue
+        cleaned_unmatched.append(
+            {
+                "trial_idx": ti,
+                "category": u.get("category", "task-relevant-extra"),
+                "rationale": str(u.get("rationale", ""))[:300],
+            }
+        )
 
     return {
         "schema_version": 2,
@@ -317,7 +358,11 @@ def compute_scores(match_table: dict, n_intents: int, n_trial: int) -> dict:
     if n_trial == 0:
         scope_precision = 0.0  # nothing fired → vacuously 0 precision contribution
     else:
-        used_trial_idxs = {e["matched_trial_idx"] for e in per_intent if e["matched_trial_idx"] is not None}
+        used_trial_idxs = {
+            e["matched_trial_idx"]
+            for e in per_intent
+            if e["matched_trial_idx"] is not None
+        }
         scope_precision = len(used_trial_idxs) / n_trial
 
     overall_score = W_COVERAGE * weighted_coverage + W_PRECISION * scope_precision
@@ -341,7 +386,9 @@ async def judge_one_trial(
 
     # Step 1: ensure intents are extracted (cached)
     if auto_extract and not (task_dir / "oracle_intents.json").exists():
-        logging.info("oracle_intents.json missing; extracting now for %s", task_dir.name)
+        logging.info(
+            "oracle_intents.json missing; extracting now for %s", task_dir.name
+        )
         await extract_intents_one(task_dir=task_dir, model=model)
     intents = load_intents(task_dir)
     sim = load_trial_sim_msgs(trial_dir, task_dir)
@@ -351,15 +398,23 @@ async def judge_one_trial(
     # would never fire; gate purely on intents to avoid div-by-zero downstream.)
     if not intents:
         verdict = {
-            "schema_version": 2, "n_intents": 0, "n_trial_msgs": 0,
+            "schema_version": 2,
+            "n_intents": 0,
+            "n_trial_msgs": 0,
             "match_table": {"per_intent": [], "unmatched_trial_msgs": []},
-            "coverage_rate": 1.0, "weighted_coverage": 1.0,
-            "scope_precision": 1.0, "overall_score": 1.0,
-            "judge_model": "shortcut", "elapsed_sec": 0.0,
+            "coverage_rate": 1.0,
+            "weighted_coverage": 1.0,
+            "scope_precision": 1.0,
+            "overall_score": 1.0,
+            "judge_model": "shortcut",
+            "elapsed_sec": 0.0,
             "schema_warnings": [],
-            "trial_dir": str(trial_dir), "task_dir": str(task_dir),
+            "trial_dir": str(trial_dir),
+            "task_dir": str(task_dir),
         }
-        (trial_dir / out_name).write_text(json.dumps(verdict, indent=2, ensure_ascii=False))
+        (trial_dir / out_name).write_text(
+            json.dumps(verdict, indent=2, ensure_ascii=False)
+        )
         return verdict
 
     # Step 3: LLM match
@@ -377,15 +432,23 @@ async def judge_one_trial(
                 message_history=[{"role": "system", "content": sys_prompt}],
                 tools=None,
             )
-            raw = getattr(resp, "content", None) or getattr(resp, "text", None) or str(resp)
+            raw = (
+                getattr(resp, "content", None)
+                or getattr(resp, "text", None)
+                or str(resp)
+            )
             table_raw = parse_json(raw)
             break
         except (json.JSONDecodeError, ValueError) as e:
             last_err = f"{type(e).__name__}: {e}"
             if attempt < max_retries:
-                logging.warning("parse fail attempt %d: %s — retrying", attempt + 1, last_err)
+                logging.warning(
+                    "parse fail attempt %d: %s — retrying", attempt + 1, last_err
+                )
                 continue
-            raise RuntimeError(f"could not parse match table after {max_retries+1} attempts: {last_err}")
+            raise RuntimeError(
+                f"could not parse match table after {max_retries + 1} attempts: {last_err}"
+            )
 
     # Step 4: normalize + score
     table, warnings = normalize_match_table(table_raw, len(intents), len(sim))
@@ -411,35 +474,53 @@ async def judge_one_trial(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--trial-dir", required=True, type=Path)
     ap.add_argument("--task-dir", required=True, type=Path)
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--out-name", default="intent_coverage_verdict.json")
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--no-auto-extract", action="store_true",
-                    help="Fail if oracle_intents.json is missing instead of auto-extracting")
+    ap.add_argument(
+        "--no-auto-extract",
+        action="store_true",
+        help="Fail if oracle_intents.json is missing instead of auto-extracting",
+    )
     args = ap.parse_args()
 
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
 
-    v = asyncio.run(judge_one_trial(
-        trial_dir=args.trial_dir.resolve(),
-        task_dir=args.task_dir.resolve(),
-        model=args.model, out_name=args.out_name,
-        auto_extract=not args.no_auto_extract,
-    ))
-    print(json.dumps({
-        "trial": args.trial_dir.name, "task": args.task_dir.name,
-        "n_intents": v["n_intents"], "n_trial_msgs": v["n_trial_msgs"],
-        "coverage_rate": v["coverage_rate"],
-        "weighted_coverage": v["weighted_coverage"],
-        "scope_precision": v["scope_precision"],
-        "overall_score": v["overall_score"],
-        "elapsed_sec": v["elapsed_sec"],
-        "schema_warnings": v["schema_warnings"],
-    }, indent=2, ensure_ascii=False))
+    v = asyncio.run(
+        judge_one_trial(
+            trial_dir=args.trial_dir.resolve(),
+            task_dir=args.task_dir.resolve(),
+            model=args.model,
+            out_name=args.out_name,
+            auto_extract=not args.no_auto_extract,
+        )
+    )
+    print(
+        json.dumps(
+            {
+                "trial": args.trial_dir.name,
+                "task": args.task_dir.name,
+                "n_intents": v["n_intents"],
+                "n_trial_msgs": v["n_trial_msgs"],
+                "coverage_rate": v["coverage_rate"],
+                "weighted_coverage": v["weighted_coverage"],
+                "scope_precision": v["scope_precision"],
+                "overall_score": v["overall_score"],
+                "elapsed_sec": v["elapsed_sec"],
+                "schema_warnings": v["schema_warnings"],
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 

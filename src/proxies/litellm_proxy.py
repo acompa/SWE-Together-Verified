@@ -28,6 +28,7 @@ Usage:
         await launch_litellm_proxy(environment, self.logs_dir)
         # … rest of setup
 """
+
 from __future__ import annotations
 
 import logging
@@ -38,10 +39,17 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 
-def _proxy_script_source(*, proxy_port: str, target_url: str, proxy_api_key: str,
-                         proxy_model: str, is_openrouter_target: bool,
-                         fallback_url: str, fallback_key: str,
-                         fallback_model: str) -> str:
+def _proxy_script_source(
+    *,
+    proxy_port: str,
+    target_url: str,
+    proxy_api_key: str,
+    proxy_model: str,
+    is_openrouter_target: bool,
+    fallback_url: str,
+    fallback_key: str,
+    fallback_model: str,
+) -> str:
     """Generate the proxy.py source from per-trial config.
 
     Kept verbatim from `user_enabled_claude_code.py`'s historical inline
@@ -262,7 +270,9 @@ async def launch_litellm_proxy(environment: Any, logs_dir: Path) -> bool:
 
     proxy_port = os.environ.get("LITELLM_PROXY_PORT", "4210")
     target_url = os.environ.get("PROXY_TARGET_URL", "https://openrouter.ai/api")
-    proxy_api_key = os.environ.get("PROXY_API_KEY") or os.environ.get("OPENROUTER_API_KEY", "")
+    proxy_api_key = os.environ.get("PROXY_API_KEY") or os.environ.get(
+        "OPENROUTER_API_KEY", ""
+    )
     is_openrouter_target = "openrouter" in target_url
     fallback_url = os.environ.get("PROXY_FALLBACK_URL", "")
     fallback_key = os.environ.get("PROXY_FALLBACK_KEY", "")
@@ -270,21 +280,28 @@ async def launch_litellm_proxy(environment: Any, logs_dir: Path) -> bool:
 
     log.info(
         "Starting LiteLLM proxy in sandbox: model=%s port=%s target=%s fallback=%s",
-        proxy_model, proxy_port, target_url, fallback_url or "none",
+        proxy_model,
+        proxy_port,
+        target_url,
+        fallback_url or "none",
     )
 
     proxy_script = _proxy_script_source(
-        proxy_port=proxy_port, target_url=target_url,
-        proxy_api_key=proxy_api_key, proxy_model=proxy_model,
+        proxy_port=proxy_port,
+        target_url=target_url,
+        proxy_api_key=proxy_api_key,
+        proxy_model=proxy_model,
         is_openrouter_target=is_openrouter_target,
-        fallback_url=fallback_url, fallback_key=fallback_key,
+        fallback_url=fallback_url,
+        fallback_key=fallback_key,
         fallback_model=fallback_model,
     )
 
     proxy_path = logs_dir / "model_proxy.py"
     proxy_path.write_text(proxy_script)
     await environment.upload_file(
-        source_path=proxy_path, target_path="/tmp/model_proxy.py",
+        source_path=proxy_path,
+        target_path="/tmp/model_proxy.py",
     )
 
     setup_cmd = (

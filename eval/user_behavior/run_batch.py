@@ -19,26 +19,26 @@ Plan file shape (JSON list):
 No sandbox, no E2B. Just LLM API calls (default: anthropic/claude-sonnet-4-6),
 so concurrency is bounded by ANTHROPIC_API_KEY rate limits rather than E2B.
 """
+
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
 import logging
-import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "external" / "harbor" / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "external" / "harbor" / "src"))
 
-from eval.user_behavior.coverage_one import (  # noqa: E402
-    DEFAULT_MODEL, judge_one_trial, load_dotenv,
+from eval.user_behavior.coverage_one import (
+    DEFAULT_MODEL,
+    judge_one_trial,
+    load_dotenv,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -58,29 +58,64 @@ async def _run_one(job: dict, sem: asyncio.Semaphore, model: str) -> dict:
         if out_path.exists() and not job.get("force"):
             try:
                 v = json.loads(out_path.read_text())
-                logger.info("skip-existing %s (overall=%.3f)", trial_dir.name,
-                            v.get("overall_score", float("nan")))
-                return {**job, "status": "skip_existing", **{k: v.get(k) for k in
-                        ("n_oracle_turns", "n_trial_msgs", "coverage_rate",
-                         "weighted_coverage", "scope_precision", "overall_score")}}
+                logger.info(
+                    "skip-existing %s (overall=%.3f)",
+                    trial_dir.name,
+                    v.get("overall_score", float("nan")),
+                )
+                return {
+                    **job,
+                    "status": "skip_existing",
+                    **{
+                        k: v.get(k)
+                        for k in (
+                            "n_oracle_turns",
+                            "n_trial_msgs",
+                            "coverage_rate",
+                            "weighted_coverage",
+                            "scope_precision",
+                            "overall_score",
+                        )
+                    },
+                }
             except (json.JSONDecodeError, OSError):
                 pass
 
         t0 = time.monotonic()
         try:
             v = await judge_one_trial(
-                trial_dir=trial_dir, task_dir=task_dir,
-                model=model, out_name=out_name,
+                trial_dir=trial_dir,
+                task_dir=task_dir,
+                model=model,
+                out_name=out_name,
             )
             elapsed = time.monotonic() - t0
-            logger.info("done %s elapsed=%.1fs overall=%.3f cov=%.2f scope=%.2f warn=%d",
-                        trial_dir.name, elapsed,
-                        v["overall_score"], v["coverage_rate"], v["scope_precision"],
-                        len(v["schema_warnings"]))
-            return {**job, "status": "ok", **{k: v.get(k) for k in
-                    ("n_oracle_turns", "n_trial_msgs", "coverage_rate",
-                     "weighted_coverage", "scope_precision", "overall_score",
-                     "schema_warnings", "elapsed_sec")}}
+            logger.info(
+                "done %s elapsed=%.1fs overall=%.3f cov=%.2f scope=%.2f warn=%d",
+                trial_dir.name,
+                elapsed,
+                v["overall_score"],
+                v["coverage_rate"],
+                v["scope_precision"],
+                len(v["schema_warnings"]),
+            )
+            return {
+                **job,
+                "status": "ok",
+                **{
+                    k: v.get(k)
+                    for k in (
+                        "n_oracle_turns",
+                        "n_trial_msgs",
+                        "coverage_rate",
+                        "weighted_coverage",
+                        "scope_precision",
+                        "overall_score",
+                        "schema_warnings",
+                        "elapsed_sec",
+                    )
+                },
+            }
         except Exception as exc:
             elapsed = time.monotonic() - t0
             logger.warning("fail %s after %.1fs: %s", trial_dir.name, elapsed, exc)
@@ -90,23 +125,35 @@ async def _run_one(job: dict, sem: asyncio.Semaphore, model: str) -> dict:
 async def amain() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", required=True, type=Path)
-    ap.add_argument("--workers", type=int, default=5,
-                    help="Concurrent LLM calls (default: 5)")
+    ap.add_argument(
+        "--workers", type=int, default=5, help="Concurrent LLM calls (default: 5)"
+    )
     ap.add_argument("--model", default=DEFAULT_MODEL)
-    ap.add_argument("--force", action="store_true",
-                    help="Overwrite existing verdicts")
-    ap.add_argument("--summary", type=Path, default=None,
-                    help="Write a summary JSON here (default: alongside plan)")
+    ap.add_argument("--force", action="store_true", help="Overwrite existing verdicts")
+    ap.add_argument(
+        "--summary",
+        type=Path,
+        default=None,
+        help="Write a summary JSON here (default: alongside plan)",
+    )
     args = ap.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
     load_dotenv(REPO_ROOT)
 
     jobs = json.loads(args.plan.read_text())
     if args.force:
-        for j in jobs: j["force"] = True
-    logger.info("loaded %d jobs from %s (workers=%d, model=%s)",
-                len(jobs), args.plan, args.workers, args.model)
+        for j in jobs:
+            j["force"] = True
+    logger.info(
+        "loaded %d jobs from %s (workers=%d, model=%s)",
+        len(jobs),
+        args.plan,
+        args.workers,
+        args.model,
+    )
 
     sem = asyncio.Semaphore(args.workers)
     t0 = time.monotonic()

@@ -4,6 +4,7 @@ Moved out of the now-removed legacy single-pass `judge_one.py` so the canonical
 pipeline (`run_batch.py`) can load `.env` without pulling in the deprecated
 single-pass judge.
 """
+
 from __future__ import annotations
 
 import os

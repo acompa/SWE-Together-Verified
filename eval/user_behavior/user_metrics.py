@@ -8,21 +8,24 @@ User Correction = #correction + 0.2·#nudge  (agent-driven corrective pushback),
 in code (no hard-coded weights anywhere else). Imported by tag_messages.py,
 eval/run_eval.py, and every aggregation so the taxonomy + weight live in ONE place.
 """
+
 from __future__ import annotations
 
 # ── base speech acts (every message has >=1) ─────────────────────────────────
 BASE = {"request", "question", "verification", "workflow", "approval", "context"}
 
 # ── corrective layer (>=0 per message) ───────────────────────────────────────
-EXPLICIT_CORRECTIVE = {"correction"}   # asserts the agent erred (redirect/reminder fold in)
-IMPLICIT_CORRECTIVE = {"nudge"}        # only implies the agent erred
+EXPLICIT_CORRECTIVE = {
+    "correction"
+}  # asserts the agent erred (redirect/reminder fold in)
+IMPLICIT_CORRECTIVE = {"nudge"}  # only implies the agent erred
 CORRECTIVE = EXPLICIT_CORRECTIVE | IMPLICIT_CORRECTIVE
 
 ALL_TAGS = BASE | CORRECTIVE
-AFFECT = {"frustration"}               # separate axis, can co-occur with anything
+AFFECT = {"frustration"}  # separate axis, can co-occur with anything
 
 # ── User Correction metric (agent-driven) ────────────────────────────────────
-W_NUDGE = 0.2          # explicit correction counts 1.0; implicit nudge counts 0.2
+W_NUDGE = 0.2  # explicit correction counts 1.0; implicit nudge counts 0.2
 
 
 def user_correction(msg_tags) -> float:
@@ -41,8 +44,12 @@ def metrics_from_rows(trial_msg_tags) -> dict:
     Returns Nones when the trial wasn't tagged (no rows)."""
     rows = trial_msg_tags or []
     if not rows:
-        return {"user_correction": None, "n_tagged_msgs": 0,
-                "n_correction": None, "n_nudge": None}
+        return {
+            "user_correction": None,
+            "n_tagged_msgs": 0,
+            "n_correction": None,
+            "n_nudge": None,
+        }
     tags = [r.get("tags", []) for r in rows]
     return {
         "user_correction": round(user_correction(tags), 4),

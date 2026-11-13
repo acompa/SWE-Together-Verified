@@ -28,8 +28,7 @@ log = logging.getLogger(__name__)
 # capture. Tasks that need additional paths can set
 # HARBOR_REPO_PATHS=/a:/b:/c (colon-separated) in the Dockerfile/runtime env.
 DEFAULT_REPO_ROOTS = (
-    "/workspace /opt /home /app /repo /tmp "
-    "/entire-cli /entireio-cli /no-magic"
+    "/workspace /opt /home /app /repo /tmp /entire-cli /entireio-cli /no-magic"
 )
 
 
@@ -65,22 +64,22 @@ def _repo_discovery_cmd(
             '       git -c safe.directory="$PWD" -c user.email=harbor@base -c user.name=harbor \\\n'
             '         commit --allow-empty --no-verify -m "harbor-base" --quiet 2>/dev/null; \\\n'
             '       git -c safe.directory="$PWD" tag -f harbor-base HEAD 2>/dev/null; \\\n'
-            '     fi) || true\n'
+            "     fi) || true\n"
         )
         return (
-            'set +e\n'
+            "set +e\n"
             f'ROOTS="{DEFAULT_REPO_ROOTS}"\n'
             'if [ -n "${HARBOR_REPO_PATHS:-}" ]; then\n'
             '  ROOTS="$ROOTS $(echo "$HARBOR_REPO_PATHS" | tr ":" " ")"\n'
-            'fi\n'
+            "fi\n"
             'EXISTING=""\n'
             'for r in $ROOTS; do [ -e "$r" ] && EXISTING="$EXISTING $r"; done\n'
             '[ -z "$EXISTING" ] && exit 0\n'
-            'REPOS=$(find $EXISTING -maxdepth 3 \\( -type d -o -type f \\) -name .git 2>/dev/null | sort -u)\n'
-            'for gitdir in $REPOS; do\n'
+            "REPOS=$(find $EXISTING -maxdepth 3 \\( -type d -o -type f \\) -name .git 2>/dev/null | sort -u)\n"
+            "for gitdir in $REPOS; do\n"
             '  d=$(dirname "$gitdir")\n'
-            f'{per_repo}'
-            'done\n'
+            f"{per_repo}"
+            "done\n"
         )
 
     assert action == "diff" and turn is not None and prev_turn is not None
@@ -93,17 +92,17 @@ def _repo_discovery_cmd(
         '      git -c safe.directory="$PWD" tag -f harbor-base harbor-turn-0 2>/dev/null\n'
         '    elif [ -n "$HEAD_BEFORE" ]; then\n'
         '      git -c safe.directory="$PWD" tag -f harbor-base "$HEAD_BEFORE" 2>/dev/null\n'
-        '    fi\n'
-        '  fi\n'
+        "    fi\n"
+        "  fi\n"
         '  if [ "$PREV_TURN" -ge 0 ] && git -c safe.directory="$PWD" rev-parse --verify "harbor-turn-$PREV_TURN" >/dev/null 2>&1; then\n'
         '    PREV_REF="harbor-turn-$PREV_TURN"\n'
         '  elif git -c safe.directory="$PWD" rev-parse --verify harbor-base >/dev/null 2>&1; then\n'
-        '    PREV_REF=harbor-base\n'
+        "    PREV_REF=harbor-base\n"
         '  elif [ -n "$HEAD_BEFORE" ]; then\n'
         '    PREV_REF="$HEAD_BEFORE"\n'
-        '  else\n'
-        '    PREV_REF=HEAD\n'
-        '  fi\n'
+        "  else\n"
+        "    PREV_REF=HEAD\n"
+        "  fi\n"
         '  git -c safe.directory="$PWD" add -A 2>/dev/null\n'
         # --no-verify skips pre-commit hooks. Repos with husky/lint-staged
         # (e.g. comfyui-frontend-autoscale-layout, anywhere with prettier/eslint
@@ -130,37 +129,37 @@ def _repo_discovery_cmd(
         '    printf "=== %s (cumulative vs harbor-base) ===\\n" "$d" >> /tmp/harbor_cum.diff\n'
         '    git -c safe.directory="$PWD" --no-pager diff harbor-base HEAD 2>/dev/null >> /tmp/harbor_cum.diff\n'
         '    printf "\\n" >> /tmp/harbor_cum.diff\n'
-        '  fi\n'
+        "  fi\n"
         '  printf "=== %s (incremental vs %s) ===\\n" "$d" "$PREV_REF" >> /tmp/harbor_inc.diff\n'
         '  git -c safe.directory="$PWD" --no-pager diff "$PREV_REF" HEAD 2>/dev/null >> /tmp/harbor_inc.diff\n'
         '  printf "\\n" >> /tmp/harbor_inc.diff\n'
     )
     return (
-        'set +e\n'
-        f'TURN={turn}\n'
-        f'PREV_TURN={prev_turn}\n'
+        "set +e\n"
+        f"TURN={turn}\n"
+        f"PREV_TURN={prev_turn}\n"
         f'ROOTS="{DEFAULT_REPO_ROOTS}"\n'
         'if [ -n "${HARBOR_REPO_PATHS:-}" ]; then\n'
         '  ROOTS="$ROOTS $(echo "$HARBOR_REPO_PATHS" | tr ":" " ")"\n'
-        'fi\n'
-        ': > /tmp/harbor_cum.diff\n'
-        ': > /tmp/harbor_inc.diff\n'
+        "fi\n"
+        ": > /tmp/harbor_cum.diff\n"
+        ": > /tmp/harbor_inc.diff\n"
         'EXISTING=""\n'
         'for r in $ROOTS; do [ -e "$r" ] && EXISTING="$EXISTING $r"; done\n'
         'if [ -n "$EXISTING" ]; then\n'
-        '  REPOS=$(find $EXISTING -maxdepth 3 \\( -type d -o -type f \\) -name .git 2>/dev/null | sort -u)\n'
-        '  for gitdir in $REPOS; do\n'
-        f'{per_repo}'
-        '    cd - >/dev/null\n'
-        '  done\n'
-        'fi\n'
+        "  REPOS=$(find $EXISTING -maxdepth 3 \\( -type d -o -type f \\) -name .git 2>/dev/null | sort -u)\n"
+        "  for gitdir in $REPOS; do\n"
+        f"{per_repo}"
+        "    cd - >/dev/null\n"
+        "  done\n"
+        "fi\n"
         'echo "===HARBOR_DIFF_BEGIN_CUM==="\n'
-        'cat /tmp/harbor_cum.diff 2>/dev/null\n'
+        "cat /tmp/harbor_cum.diff 2>/dev/null\n"
         'echo "===HARBOR_DIFF_END_CUM==="\n'
         'echo "===HARBOR_DIFF_BEGIN_INC==="\n'
-        'cat /tmp/harbor_inc.diff 2>/dev/null\n'
+        "cat /tmp/harbor_inc.diff 2>/dev/null\n"
         'echo "===HARBOR_DIFF_END_INC==="\n'
-        'rm -f /tmp/harbor_cum.diff /tmp/harbor_inc.diff\n'
+        "rm -f /tmp/harbor_cum.diff /tmp/harbor_inc.diff\n"
     )
 
 
@@ -196,9 +195,9 @@ def split_diff_output(raw: str) -> tuple[str, str]:
 # include .claude/.codex/.opencode (coding-agent repos ship those as source) or
 # dist/build/target (can be legit source dirs in some repos).
 _JUNK_RE = re.compile(
-    r'(^|/)(\.venv|venv|node_modules|__pycache__|\.pytest_cache|\.mypy_cache'
-    r'|\.ruff_cache|\.tox|\.desloppify|\.coverage|\.cache|\.eggs|\.gradle'
-    r'|\.next|site-packages)(/|$)'
+    r"(^|/)(\.venv|venv|node_modules|__pycache__|\.pytest_cache|\.mypy_cache"
+    r"|\.ruff_cache|\.tox|\.desloppify|\.coverage|\.cache|\.eggs|\.gradle"
+    r"|\.next|site-packages)(/|$)"
 )
 
 
@@ -239,9 +238,7 @@ async def tag_harbor_base(environment) -> None:
         log.debug("harbor-base tagging failed (best-effort): %s", e)
 
 
-async def capture_git_diff(
-    environment, *, logs_dir: Path, turn: int
-) -> str:
+async def capture_git_diff(environment, *, logs_dir: Path, turn: int) -> str:
     """Snapshot per-turn git state for every discovered repo.
 
     Writes two artifacts:
@@ -294,14 +291,14 @@ async def capture_git_diff(
         if nfiles > 300:
             log.warning(
                 "repo_diff: turn %d cumulative diff spans %d files — likely "
-                "diverged harbor-base baseline (pollution); flagging", turn, nfiles,
+                "diverged harbor-base baseline (pollution); flagging",
+                turn,
+                nfiles,
             )
             (logs_dir / "diff_polluted.flag").write_text(f"{nfiles}\n")
 
     if incremental:
         patches_dir.mkdir(parents=True, exist_ok=True)
-        (patches_dir / f"turn-{turn}.incremental.patch").write_text(
-            incremental + "\n"
-        )
+        (patches_dir / f"turn-{turn}.incremental.patch").write_text(incremental + "\n")
 
     return incremental

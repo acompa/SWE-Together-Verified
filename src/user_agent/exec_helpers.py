@@ -43,6 +43,7 @@ class _TimeoutResult:
     Mirrors the attributes the wrappers read off harbor's exec result
     (`return_code`, `stdout`, `stderr`) so callers don't need a branch.
     """
+
     return_code: int = -1
     stdout: str = ""
     stderr: str = ""
@@ -79,7 +80,7 @@ async def exec_with_budget(environment, exec_input, *, start_time: float):
             timeout=cap_sec + 30,
         )
         return result, False
-    except asyncio.TimeoutError:
+    except TimeoutError:
         msg = (
             f"[wrapper] exec capped at {cap_sec}s "
             f"(trial budget remaining {int(remaining)}s) — abandoning call"

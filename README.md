@@ -9,7 +9,7 @@
 
 ---
 
-**SWE-Together** reconstructs the multi-turn loop from real user–agent sessions, replaying each with a reactive **user simulator** that ask questions, new requirements etc and preserves the original users' intents. 
+**SWE-Together** reconstructs the multi-turn loop from real user–agent sessions, replaying each with a reactive **user simulator** that ask questions, new requirements etc and preserves the original users' intents.
 
 - **109 tasks**, each a first user message + a replayable interaction, run in a sandbox.
 - Pluggable coding agents: **opencode, claude-code, codex, mini-swe-agent**.
@@ -19,7 +19,8 @@ Browse the task specs in the [dataset viewer](https://huggingface.co/datasets/yf
 
 ```python
 from datasets import load_dataset
-ds = load_dataset("yfwu/SWE-Together", split="test")   # 109 task specs
+
+ds = load_dataset("yfwu/SWE-Together", split="test")  # 109 task specs
 ```
 
 Each row is a task spec (instruction, repo, base commit, scoring targets, reference patch, user intents). The row's `docker_image` points at the task's prebuilt environment on GHCR and `task_id` maps back to `tasks/<task_id>/` here (Dockerfile + verifier + user-sim prompts) — that's what makes the task *runnable*.
@@ -103,7 +104,7 @@ Tasks are **progressively revealed**, not one-shot. The agent gets `instruction.
 Scoring centers on two axes:
 
 - **Correctness** — an agentic judge decomposes each task into *weighted completeness goals* (frozen per task, so scores are comparable across cohorts) and marks the agent's patch against them, crediting near-misses fairly. Rolled up as `pass@1`, `stable_pass_rate`, and `pass²` at a `judge_score ≥ 0.85` bar.
-- **User Correction** — `#correction + 0.2·nudge`, from per-message tags: how much the user had to push the agent back on track. 
+- **User Correction** — `#correction + 0.2·nudge`, from per-message tags: how much the user had to push the agent back on track.
 
 ---
 

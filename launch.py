@@ -41,6 +41,7 @@ Examples::
     .venv/bin/python launch.py canonical_full109.json \
         --stage judge --execute
 """
+
 from __future__ import annotations
 
 import argparse
@@ -82,12 +83,18 @@ def stage_run(plan: dict, models: dict, env_type: str | None, execute: bool) -> 
         for rep in plan.get("replicates", [1]):
             out = trials_root / f"{tag}_r{rep}"
             cmd = [
-                sys.executable, str(REPO_ROOT / "src" / "run_eval.py"),
-                "--model", cfg["model"],
-                "--tag", f"{tag}_r{rep}",
-                "--agent-type", cfg.get("agent_type", "opencode"),
-                "--workers", str(cfg.get("workers", 20)),
-                "--trials-dir", str(out),
+                sys.executable,
+                str(REPO_ROOT / "src" / "run_eval.py"),
+                "--model",
+                cfg["model"],
+                "--tag",
+                f"{tag}_r{rep}",
+                "--agent-type",
+                cfg.get("agent_type", "opencode"),
+                "--workers",
+                str(cfg.get("workers", 20)),
+                "--trials-dir",
+                str(out),
                 "--skip-existing",
             ]
             if env_type:
@@ -113,9 +120,12 @@ def stage_judge(plan: dict, models: dict, results_dir: str, execute: bool) -> in
             cmd += ["--trials-root", str(trials_root / f"{tag}_r{rep}")]
         out = REPO_ROOT / results_dir / tag
         cmd += [
-            "--tasks-root", str(tasks_root),
-            "--output-dir", str(out),
-            "--model-tag", tag,
+            "--tasks-root",
+            str(tasks_root),
+            "--output-dir",
+            str(out),
+            "--model-tag",
+            tag,
         ]
         print(f"\n[judge] {tag} -> {out.relative_to(REPO_ROOT)}")
         rc = _run(cmd, execute) or rc
@@ -123,18 +133,32 @@ def stage_judge(plan: dict, models: dict, results_dir: str, execute: bool) -> in
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("plan", type=Path, help="Plan JSON, e.g. canonical_full109.json")
     ap.add_argument("--stage", choices=["run", "judge", "all"], default="all")
-    ap.add_argument("--models", default=None,
-                    help="Comma-separated subset of model tags (default: every model in the plan)")
-    ap.add_argument("--env-type", default="e2b",
-                    help="Sandbox for the run stage: e2b or docker (default: e2b)")
-    ap.add_argument("--results-dir", default="results",
-                    help="Where judge aggregates go (default: results/)")
-    ap.add_argument("--execute", action="store_true",
-                    help="Actually launch. Without it, commands are only printed (dry-run).")
+    ap.add_argument(
+        "--models",
+        default=None,
+        help="Comma-separated subset of model tags (default: every model in the plan)",
+    )
+    ap.add_argument(
+        "--env-type",
+        default="e2b",
+        help="Sandbox for the run stage: e2b or docker (default: e2b)",
+    )
+    ap.add_argument(
+        "--results-dir",
+        default="results",
+        help="Where judge aggregates go (default: results/)",
+    )
+    ap.add_argument(
+        "--execute",
+        action="store_true",
+        help="Actually launch. Without it, commands are only printed (dry-run).",
+    )
     args = ap.parse_args()
 
     plan = json.loads(args.plan.read_text())

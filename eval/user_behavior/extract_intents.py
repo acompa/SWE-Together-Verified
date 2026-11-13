@@ -9,6 +9,7 @@ Usage:
 Output:
     tasks/<task>/oracle_intents.json
 """
+
 from __future__ import annotations
 
 import argparse
@@ -25,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "external" / "harbor" / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "external" / "harbor" / "src"))
 
-from harbor.llms.lite_llm import LiteLLM  # noqa: E402
+from harbor.llms.lite_llm import LiteLLM
 
 SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "extract_intents_system.md"
 # Default extractor model — matches coverage_one.DEFAULT_MODEL (Gemini-3.1-Pro).
@@ -53,18 +54,24 @@ def load_oracle_user_turns(task_dir: Path) -> list[dict]:
         raise FileNotFoundError(f"missing oracle_session.jsonl in {task_dir}")
     out = []
     for line in osess.read_text().splitlines():
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         try:
             d = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if d.get("_is_header"): continue
-        if int(d.get("turn", 0)) == 0: continue
+        if d.get("_is_header"):
+            continue
+        if int(d.get("turn", 0)) == 0:
+            continue
         msg = (d.get("user_message") or "").strip()
-        if len(msg) < 10: continue
+        if len(msg) < 10:
+            continue
         low = msg.lower()
-        if low.startswith("this session is being continued"): continue
-        if low.startswith("[request interrupted"): continue
+        if low.startswith("this session is being continued"):
+            continue
+        if low.startswith("[request interrupted"):
+            continue
         out.append({"source_turn": d.get("turn"), "text": msg})
     return out
 
@@ -99,8 +106,10 @@ async def extract_one(
     turns = load_oracle_user_turns(task_dir)
     if not turns:
         empty = {
-            "schema_version": 1, "task": task_dir.name,
-            "n_oracle_turns_in": 0, "intents": [],
+            "schema_version": 1,
+            "task": task_dir.name,
+            "n_oracle_turns_in": 0,
+            "intents": [],
             "extractor_model": "trivial-no-turns",
         }
         out_path.write_text(json.dumps(empty, indent=2, ensure_ascii=False))
@@ -156,29 +165,49 @@ async def extract_one(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--task-dir", required=True, type=Path)
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--out-name", default="oracle_intents.json")
-    ap.add_argument("--force", action="store_true", help="Re-extract even if cache exists")
+    ap.add_argument(
+        "--force", action="store_true", help="Re-extract even if cache exists"
+    )
     args = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
 
-    result = asyncio.run(extract_one(
-        task_dir=args.task_dir.resolve(),
-        model=args.model, out_name=args.out_name, force=args.force,
-    ))
-    print(json.dumps({
-        "task": result["task"],
-        "n_oracle_turns_in": result["n_oracle_turns_in"],
-        "n_intents": len(result["intents"]),
-        "model": result.get("extractor_model"),
-        "elapsed_sec": result.get("elapsed_sec"),
-        "preview": [
-            {"id": i["intent_id"], "kind": i["intent_kind"], "text": i["text"][:80]}
-            for i in result["intents"][:6]
-        ],
-    }, indent=2, ensure_ascii=False))
+    result = asyncio.run(
+        extract_one(
+            task_dir=args.task_dir.resolve(),
+            model=args.model,
+            out_name=args.out_name,
+            force=args.force,
+        )
+    )
+    print(
+        json.dumps(
+            {
+                "task": result["task"],
+                "n_oracle_turns_in": result["n_oracle_turns_in"],
+                "n_intents": len(result["intents"]),
+                "model": result.get("extractor_model"),
+                "elapsed_sec": result.get("elapsed_sec"),
+                "preview": [
+                    {
+                        "id": i["intent_id"],
+                        "kind": i["intent_kind"],
+                        "text": i["text"][:80],
+                    }
+                    for i in result["intents"][:6]
+                ],
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 

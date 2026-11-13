@@ -12,25 +12,26 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
+from harbor.agents.base import BaseAgent
 from harbor.agents.installed.base import ExecInput
 from harbor.agents.installed.claude_code import ClaudeCode
-from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
-from harbor.models.agent.context import AgentContext
 from harbor.llms.lite_llm import LiteLLM
+from harbor.models.agent.context import AgentContext
 
+from ..exec_helpers import TRIAL_BUDGET_SEC, exec_with_budget
 from ..repo_config import discover_repo_config_files
 from ..user_agent import UserAgent, UserDecision
-from ..exec_helpers import TRIAL_BUDGET_SEC, exec_with_budget
 
 log = logging.getLogger(__name__)
 
 _MAX_RESUME_TURNS = 15
-_MAX_CONSECUTIVE_NOOPS = 4  # allow agent to continue N times without user input before stopping
+_MAX_CONSECUTIVE_NOOPS = (
+    4  # allow agent to continue N times without user input before stopping
+)
 
 # What of each tool call to surface to the user-sim in the trajectory snapshot.
 # Kept identical to user_enabled_opencode / user_enabled_mini_swe_agent so all
@@ -55,8 +56,7 @@ _SHOW_TOOL_RESULTS = False
 # Tasks that need additional paths can set HARBOR_REPO_PATHS=/a:/b:/c
 # (colon-separated) in the Dockerfile or runtime env.
 _DEFAULT_REPO_ROOTS = (
-    "/workspace /opt /home /app /repo /tmp "
-    "/entire-cli /entireio-cli /no-magic"
+    "/workspace /opt /home /app /repo /tmp /entire-cli /entireio-cli /no-magic"
 )
 
 
@@ -85,19 +85,19 @@ def _repo_discovery_cmd(
             '     git -c safe.directory="$PWD" tag -f harbor-base HEAD 2>/dev/null) || true\n'
         )
         return (
-            'set +e\n'
+            "set +e\n"
             f'ROOTS="{_DEFAULT_REPO_ROOTS}"\n'
             'if [ -n "${HARBOR_REPO_PATHS:-}" ]; then\n'
             '  ROOTS="$ROOTS $(echo "$HARBOR_REPO_PATHS" | tr ":" " ")"\n'
-            'fi\n'
+            "fi\n"
             'EXISTING=""\n'
             'for r in $ROOTS; do [ -e "$r" ] && EXISTING="$EXISTING $r"; done\n'
             '[ -z "$EXISTING" ] && exit 0\n'
-            'REPOS=$(find $EXISTING -maxdepth 3 \\( -type d -o -type f \\) -name .git 2>/dev/null | sort -u)\n'
-            'for gitdir in $REPOS; do\n'
+            "REPOS=$(find $EXISTING -maxdepth 3 \\( -type d -o -type f \\) -name .git 2>/dev/null | sort -u)\n"
+            "for gitdir in $REPOS; do\n"
             '  d=$(dirname "$gitdir")\n'
-            f'{per_repo}'
-            'done\n'
+            f"{per_repo}"
+            "done\n"
         )
 
     assert action == "diff" and turn is not None and prev_turn is not None
@@ -108,12 +108,12 @@ def _repo_discovery_cmd(
         '  if [ "$PREV_TURN" -ge 0 ] && git -c safe.directory="$PWD" rev-parse --verify "harbor-turn-$PREV_TURN" >/dev/null 2>&1; then\n'
         '    PREV_REF="harbor-turn-$PREV_TURN"\n'
         '  elif git -c safe.directory="$PWD" rev-parse --verify harbor-base >/dev/null 2>&1; then\n'
-        '    PREV_REF=harbor-base\n'
+        "    PREV_REF=harbor-base\n"
         '  elif [ -n "$HEAD_BEFORE" ]; then\n'
         '    PREV_REF="$HEAD_BEFORE"\n'
-        '  else\n'
-        '    PREV_REF=HEAD\n'
-        '  fi\n'
+        "  else\n"
+        "    PREV_REF=HEAD\n"
+        "  fi\n"
         '  git -c safe.directory="$PWD" add -A 2>/dev/null\n'
         # --no-verify skips pre-commit hooks. Repos with husky/lint-staged
         # (e.g. comfyui-frontend-autoscale-layout) fail the hook in the sandbox,
@@ -126,37 +126,37 @@ def _repo_discovery_cmd(
         '    printf "=== %s (cumulative vs harbor-base) ===\\n" "$d" >> /tmp/harbor_cum.diff\n'
         '    git -c safe.directory="$PWD" --no-pager diff harbor-base HEAD 2>/dev/null >> /tmp/harbor_cum.diff\n'
         '    printf "\\n" >> /tmp/harbor_cum.diff\n'
-        '  fi\n'
+        "  fi\n"
         '  printf "=== %s (incremental vs %s) ===\\n" "$d" "$PREV_REF" >> /tmp/harbor_inc.diff\n'
         '  git -c safe.directory="$PWD" --no-pager diff "$PREV_REF" HEAD 2>/dev/null >> /tmp/harbor_inc.diff\n'
         '  printf "\\n" >> /tmp/harbor_inc.diff\n'
     )
     return (
-        'set +e\n'
-        f'TURN={turn}\n'
-        f'PREV_TURN={prev_turn}\n'
+        "set +e\n"
+        f"TURN={turn}\n"
+        f"PREV_TURN={prev_turn}\n"
         f'ROOTS="{_DEFAULT_REPO_ROOTS}"\n'
         'if [ -n "${HARBOR_REPO_PATHS:-}" ]; then\n'
         '  ROOTS="$ROOTS $(echo "$HARBOR_REPO_PATHS" | tr ":" " ")"\n'
-        'fi\n'
-        ': > /tmp/harbor_cum.diff\n'
-        ': > /tmp/harbor_inc.diff\n'
+        "fi\n"
+        ": > /tmp/harbor_cum.diff\n"
+        ": > /tmp/harbor_inc.diff\n"
         'EXISTING=""\n'
         'for r in $ROOTS; do [ -e "$r" ] && EXISTING="$EXISTING $r"; done\n'
         'if [ -n "$EXISTING" ]; then\n'
-        '  REPOS=$(find $EXISTING -maxdepth 3 \\( -type d -o -type f \\) -name .git 2>/dev/null | sort -u)\n'
-        '  for gitdir in $REPOS; do\n'
-        f'{per_repo}'
-        '    cd - >/dev/null\n'
-        '  done\n'
-        'fi\n'
+        "  REPOS=$(find $EXISTING -maxdepth 3 \\( -type d -o -type f \\) -name .git 2>/dev/null | sort -u)\n"
+        "  for gitdir in $REPOS; do\n"
+        f"{per_repo}"
+        "    cd - >/dev/null\n"
+        "  done\n"
+        "fi\n"
         'echo "===HARBOR_DIFF_BEGIN_CUM==="\n'
-        'cat /tmp/harbor_cum.diff 2>/dev/null\n'
+        "cat /tmp/harbor_cum.diff 2>/dev/null\n"
         'echo "===HARBOR_DIFF_END_CUM==="\n'
         'echo "===HARBOR_DIFF_BEGIN_INC==="\n'
-        'cat /tmp/harbor_inc.diff 2>/dev/null\n'
+        "cat /tmp/harbor_inc.diff 2>/dev/null\n"
         'echo "===HARBOR_DIFF_END_INC==="\n'
-        'rm -f /tmp/harbor_cum.diff /tmp/harbor_inc.diff\n'
+        "rm -f /tmp/harbor_cum.diff /tmp/harbor_inc.diff\n"
     )
 
 
@@ -231,14 +231,21 @@ class UserEnabledClaudeCode(BaseAgent):
         if proxy_model:
             proxy_port = os.environ.get("LITELLM_PROXY_PORT", "4210")
             target_url = os.environ.get("PROXY_TARGET_URL", "https://openrouter.ai/api")
-            proxy_api_key = os.environ.get("PROXY_API_KEY") or os.environ.get("OPENROUTER_API_KEY", "")
+            proxy_api_key = os.environ.get("PROXY_API_KEY") or os.environ.get(
+                "OPENROUTER_API_KEY", ""
+            )
             is_openrouter_target = "openrouter" in target_url
             # Fallback config (OpenRouter) for 429 rate limits
             fallback_url = os.environ.get("PROXY_FALLBACK_URL", "")
             fallback_key = os.environ.get("PROXY_FALLBACK_KEY", "")
             fallback_model = os.environ.get("PROXY_FALLBACK_MODEL", "")
-            log.info("Starting proxy in sandbox: model=%s port=%s target=%s fallback=%s",
-                     proxy_model, proxy_port, target_url, fallback_url or "none")
+            log.info(
+                "Starting proxy in sandbox: model=%s port=%s target=%s fallback=%s",
+                proxy_model,
+                proxy_port,
+                target_url,
+                fallback_url or "none",
+            )
 
             # Upload a minimal proxy script and start it
             proxy_script = f'''#!/usr/bin/env python3
@@ -473,7 +480,7 @@ server.daemon_threads = True
 print(f"Proxy listening on port {{PORT}}")
 server.serve_forever()
 '''
-            from pathlib import Path
+
             proxy_path = self.logs_dir / "model_proxy.py"
             proxy_path.write_text(proxy_script)
 
@@ -581,9 +588,12 @@ server.serve_forever()
 
     # ── resume command builder ───────────────────────────────────────
 
-    def _build_resume_command(self, session_id: str, user_message: str) -> list[ExecInput]:
+    def _build_resume_command(
+        self, session_id: str, user_message: str
+    ) -> list[ExecInput]:
         """Build claude --resume command to continue with a user message."""
         import shlex
+
         escaped_message = shlex.quote(user_message)
 
         # Reuse the inner agent's env setup
@@ -650,10 +660,14 @@ server.serve_forever()
                     bt = block.get("type")
                     if bt == "thinking":
                         self._global_step_id += 1
-                        events.append(("text", self._global_step_id, block.get("thinking", "")))
+                        events.append(
+                            ("text", self._global_step_id, block.get("thinking", ""))
+                        )
                     elif bt == "text":
                         self._global_step_id += 1
-                        events.append(("text", self._global_step_id, block.get("text", "")))
+                        events.append(
+                            ("text", self._global_step_id, block.get("text", ""))
+                        )
                     elif bt == "tool_use":
                         self._global_step_id += 1
                         name = block.get("name", "?")
@@ -663,7 +677,9 @@ server.serve_forever()
 
             elif t == "result":
                 result = obj.get("result", "")
-                pending_result = result if isinstance(result, str) else json.dumps(result)
+                pending_result = (
+                    result if isinstance(result, str) else json.dumps(result)
+                )
 
         if pending_result and not any(k == "text" for k, _, _ in events):
             self._global_step_id += 1
@@ -694,7 +710,11 @@ server.serve_forever()
         events = self._parse_stream_json(latest_raw)
 
         if not events:
-            tail = latest_raw[:self._ctx_budget] if latest_raw else "(no structured output)"
+            tail = (
+                latest_raw[: self._ctx_budget]
+                if latest_raw
+                else "(no structured output)"
+            )
             return tail, tail
 
         # Dedup the two sections by role (mirrors opencode). The agent's FINAL
@@ -724,12 +744,18 @@ server.serve_forever()
                 if _SHOW_TOOL_RESULTS and result:
                     # 300-char tail keeps the conclusion/error without
                     # re-flooding the ctx_budget*2 trajectory cap.
-                    r = result if len(result) <= 300 else "…[truncated]…\n" + result[-300:]
+                    r = (
+                        result
+                        if len(result) <= 300
+                        else "…[truncated]…\n" + result[-300:]
+                    )
                     steps.append(f"[{sid}] result: {r}")
 
         trajectory = "\n".join(steps) if steps else "(no intermediate steps)"
         if len(trajectory) > self._ctx_budget * 2:
-            trajectory = "…[earlier steps elided]…\n" + trajectory[-self._ctx_budget * 2:]
+            trajectory = (
+                "…[earlier steps elided]…\n" + trajectory[-self._ctx_budget * 2 :]
+            )
 
         if last_text_idx is not None:
             sid, report = events[last_text_idx][1], events[last_text_idx][2]
@@ -746,7 +772,11 @@ server.serve_forever()
     # ── user simulation ──────────────────────────────────────────────
 
     async def _consult_user(
-        self, trajectory: str, observation: str, turn: int, completing: bool,
+        self,
+        trajectory: str,
+        observation: str,
+        turn: int,
+        completing: bool,
         logging_dir: Path | None = None,
     ) -> UserDecision:
         # Compute timing for this turn
@@ -829,7 +859,9 @@ server.serve_forever()
         if incremental:
             patches_dir = self.logs_dir / "patches"
             patches_dir.mkdir(parents=True, exist_ok=True)
-            (patches_dir / f"turn-{turn}.incremental.patch").write_text(incremental + "\n")
+            (patches_dir / f"turn-{turn}.incremental.patch").write_text(
+                incremental + "\n"
+            )
         # Always set — empty string means "nothing changed this turn",
         # which suppresses the diff section in the sim prompt.
         self._last_turn_diff = incremental
@@ -860,23 +892,29 @@ server.serve_forever()
         return "\n".join(cum_lines).strip(), "\n".join(inc_lines).strip()
 
     def _log_user_decision(
-        self, logging_dir: Path | None, turn: int,
-        decision: UserDecision, completing: bool,
+        self,
+        logging_dir: Path | None,
+        turn: int,
+        decision: UserDecision,
+        completing: bool,
     ):
         if logging_dir is None:
             return
         episode_dir = logging_dir / f"episode-{turn}"
         episode_dir.mkdir(parents=True, exist_ok=True)
         record = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "turn": turn,
             "is_completion_attempt": completing,
             "action": decision.action,
             "has_message": decision.has_message,
             "content": decision.content,
-            "raw_response": decision.raw_response[:500] if decision.raw_response else "",
+            "raw_response": decision.raw_response[:500]
+            if decision.raw_response
+            else "",
             "cursor": self._sim_user._cursor,
-            "ground_truth_remaining": len(self._sim_user._ground_truth) - self._sim_user._cursor,
+            "ground_truth_remaining": len(self._sim_user._ground_truth)
+            - self._sim_user._cursor,
             "stats": self._sim_user.get_stats(),
         }
         path = episode_dir / "user_decision.json"
@@ -921,7 +959,9 @@ server.serve_forever()
         try:
             for i, exec_input in enumerate(commands):
                 result, timed_out = await exec_with_budget(
-                    environment, exec_input, start_time=self._start_time,
+                    environment,
+                    exec_input,
+                    start_time=self._start_time,
                 )
                 if result.stdout:
                     self._cumulative_output.append(result.stdout)
@@ -945,7 +985,9 @@ server.serve_forever()
         # Multi-turn: resume loop
         session_id = self._find_session_id()
         if not session_id:
-            log.warning("Could not find Claude Code session ID — skipping user sim turns")
+            log.warning(
+                "Could not find Claude Code session ID — skipping user sim turns"
+            )
             self._inner.populate_context_post_run(context)
             return
 
@@ -958,7 +1000,9 @@ server.serve_forever()
             if elapsed > TRIAL_BUDGET_SEC:
                 log.warning(
                     "Trial budget exceeded (%.0fs > %ds) — stopping at turn %d",
-                    elapsed, TRIAL_BUDGET_SEC, turn,
+                    elapsed,
+                    TRIAL_BUDGET_SEC,
+                    turn,
                 )
                 break
 
@@ -970,7 +1014,8 @@ server.serve_forever()
                 # NOT advance the sim's ground-truth cursor or count as effort.
                 log.info(
                     "Cap-rescue at turn %d: prior run cut by per-exec cap — "
-                    "resuming session with synthetic 'continue'", turn,
+                    "resuming session with synthetic 'continue'",
+                    turn,
                 )
                 user_msg = "Your previous run was interrupted. Please continue with the task from where you left off."
                 cap_rescue_pending = False
@@ -979,20 +1024,30 @@ server.serve_forever()
 
                 # Consult user sim (treat every completed claude run as a "completion")
                 decision = await self._consult_user(
-                    trajectory, observation, turn, completing=True,
+                    trajectory,
+                    observation,
+                    turn,
+                    completing=True,
                     logging_dir=self.logs_dir,
                 )
 
                 if not decision.has_message:
                     consecutive_noops += 1
                     if consecutive_noops >= _MAX_CONSECUTIVE_NOOPS:
-                        log.info("User sim silent %d consecutive times at turn %d — ending",
-                                 consecutive_noops, turn)
+                        log.info(
+                            "User sim silent %d consecutive times at turn %d — ending",
+                            consecutive_noops,
+                            turn,
+                        )
                         break
                     # No-op means "let the agent keep working" — resume without
                     # user input so the agent can continue where it left off.
-                    log.info("User sim no-op at turn %d (streak %d/%d) — resuming agent",
-                             turn, consecutive_noops, _MAX_CONSECUTIVE_NOOPS)
+                    log.info(
+                        "User sim no-op at turn %d (streak %d/%d) — resuming agent",
+                        turn,
+                        consecutive_noops,
+                        _MAX_CONSECUTIVE_NOOPS,
+                    )
                     user_msg = "continue"
                 else:
                     consecutive_noops = 0
@@ -1006,7 +1061,9 @@ server.serve_forever()
             try:
                 for j, exec_input in enumerate(resume_commands):
                     result, timed_out = await exec_with_budget(
-                        environment, exec_input, start_time=self._start_time,
+                        environment,
+                        exec_input,
+                        start_time=self._start_time,
                     )
                     if result.stdout:
                         self._cumulative_output.append(result.stdout)
@@ -1014,7 +1071,9 @@ server.serve_forever()
                     command_dir = self.logs_dir / f"command-{turn}-{j}"
                     command_dir.mkdir(parents=True, exist_ok=True)
                     (command_dir / "command.txt").write_text(exec_input.command)
-                    (command_dir / "return-code.txt").write_text(str(result.return_code))
+                    (command_dir / "return-code.txt").write_text(
+                        str(result.return_code)
+                    )
                     if result.stdout:
                         (command_dir / "stdout.txt").write_text(result.stdout)
                     if result.stderr:
@@ -1030,7 +1089,8 @@ server.serve_forever()
                 # Non-fatal: claude session persisted; resume on the next turn
                 # with a synthetic "continue" (cap-rescue) instead of dying.
                 log.warning(
-                    "turn %d hit per-exec cap — resuming session on next turn", turn,
+                    "turn %d hit per-exec cap — resuming session on next turn",
+                    turn,
                 )
                 cap_rescue_pending = True
                 continue

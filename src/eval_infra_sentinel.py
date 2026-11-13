@@ -19,6 +19,7 @@ wins; the verdict carries the matched reason plus structured evidence
 for forensics. See ``scripts/audit_trial_infra.py`` for the CLI entry
 point.
 """
+
 from __future__ import annotations
 
 import json
@@ -252,7 +253,9 @@ def collect_signals(trial_dir: Path) -> TrialSignals:
     # mini-swe-agent don't write claude-code.txt (so _stream_signals above
     # sees zero turns and the no_agent_progress detector can't fire for them).
     agent_dir = trial_dir / "agent"
-    present = [agent_dir / n for n in AGENT_TRANSCRIPT_NAMES if (agent_dir / n).exists()]
+    present = [
+        agent_dir / n for n in AGENT_TRANSCRIPT_NAMES if (agent_dir / n).exists()
+    ]
     if present and all(_is_empty_transcript(p) for p in present):
         sig.transcript_present_but_empty = True
         sig.empty_transcript_names = [p.name for p in present]
@@ -277,32 +280,46 @@ def _provider_status_in_text(text: str) -> int | None:
 
 def _detect_provider_402_balance(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
     hits = [
-        t for t in sig.assistant_texts
+        t
+        for t in sig.assistant_texts
         if _provider_status_in_text(t) == 402 and "Insufficient Balance" in t
     ]
     if not hits:
         return False, "", {}
-    return True, (
-        f"Provider returned HTTP 402 Insufficient Balance "
-        f"in {len(hits)}/{sig.assistant_turn_count} assistant turns"
-    ), {"hit_count": len(hits), "sample": hits[0][:160]}
+    return (
+        True,
+        (
+            f"Provider returned HTTP 402 Insufficient Balance "
+            f"in {len(hits)}/{sig.assistant_turn_count} assistant turns"
+        ),
+        {"hit_count": len(hits), "sample": hits[0][:160]},
+    )
 
 
-_QUOTA_HINTS = ("quota", "exceeded your current", "insufficient_quota", "RESOURCE_EXHAUSTED")
+_QUOTA_HINTS = (
+    "quota",
+    "exceeded your current",
+    "insufficient_quota",
+    "RESOURCE_EXHAUSTED",
+)
 
 
 def _detect_provider_429_quota(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
     hits = [
-        t for t in sig.assistant_texts
-        if _provider_status_in_text(t) == 429
-        and any(h in t for h in _QUOTA_HINTS)
+        t
+        for t in sig.assistant_texts
+        if _provider_status_in_text(t) == 429 and any(h in t for h in _QUOTA_HINTS)
     ]
     if not hits:
         return False, "", {}
-    return True, (
-        f"Provider returned HTTP 429 with quota/exhaustion message "
-        f"in {len(hits)}/{sig.assistant_turn_count} assistant turns"
-    ), {"hit_count": len(hits), "sample": hits[0][:160]}
+    return (
+        True,
+        (
+            f"Provider returned HTTP 429 with quota/exhaustion message "
+            f"in {len(hits)}/{sig.assistant_turn_count} assistant turns"
+        ),
+        {"hit_count": len(hits), "sample": hits[0][:160]},
+    )
 
 
 _AUTH_HINTS = ("User not found", "Invalid API key", "Unauthorized", "invalid_api_key")
@@ -310,20 +327,31 @@ _AUTH_HINTS = ("User not found", "Invalid API key", "Unauthorized", "invalid_api
 
 def _detect_provider_401_auth(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
     hits = [
-        t for t in sig.assistant_texts
-        if _provider_status_in_text(t) == 401
-        and any(h in t for h in _AUTH_HINTS)
+        t
+        for t in sig.assistant_texts
+        if _provider_status_in_text(t) == 401 and any(h in t for h in _AUTH_HINTS)
     ]
     if not hits:
         return False, "", {}
-    return True, (
-        f"Provider returned HTTP 401 with auth failure "
-        f"in {len(hits)}/{sig.assistant_turn_count} assistant turns"
-    ), {"hit_count": len(hits), "sample": hits[0][:160]}
+    return (
+        True,
+        (
+            f"Provider returned HTTP 401 with auth failure "
+            f"in {len(hits)}/{sig.assistant_turn_count} assistant turns"
+        ),
+        {"hit_count": len(hits), "sample": hits[0][:160]},
+    )
 
 
 _HTML_ERROR_PREFIXES = ("<!DOCTYPE html>", "<html", "<HTML")
-_HTML_ERROR_STATUSES = ("502", "503", "504", "Server Error", "Bad Gateway", "Service Unavailable")
+_HTML_ERROR_STATUSES = (
+    "502",
+    "503",
+    "504",
+    "Server Error",
+    "Bad Gateway",
+    "Service Unavailable",
+)
 
 
 def _detect_provider_html_error(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
@@ -336,23 +364,33 @@ def _detect_provider_html_error(sig: TrialSignals) -> tuple[bool, str, dict[str,
             hits.append(t)
     if not hits:
         return False, "", {}
-    return True, (
-        f"Provider returned an HTML error page (5xx) "
-        f"in {len(hits)}/{sig.assistant_turn_count} assistant turns"
-    ), {"hit_count": len(hits), "sample": hits[0][:160]}
+    return (
+        True,
+        (
+            f"Provider returned an HTML error page (5xx) "
+            f"in {len(hits)}/{sig.assistant_turn_count} assistant turns"
+        ),
+        {"hit_count": len(hits), "sample": hits[0][:160]},
+    )
 
 
 _PARSE_FAILURE_LITERAL = "API Error: Failed to parse JSON"
 
 
-def _detect_parse_failure_corruption(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
+def _detect_parse_failure_corruption(
+    sig: TrialSignals,
+) -> tuple[bool, str, dict[str, Any]]:
     hits = sum(1 for t in sig.assistant_texts if t.strip() == _PARSE_FAILURE_LITERAL)
     if hits < PARSE_FAILURE_THRESHOLD:
         return False, "", {}
-    return True, (
-        f"CC fabricated 'Failed to parse JSON' responses {hits}× "
-        f"(rate-limit / streaming corruption — see CLAUDE.md)"
-    ), {"hit_count": hits, "api_retry_count": sig.api_retry_count}
+    return (
+        True,
+        (
+            f"CC fabricated 'Failed to parse JSON' responses {hits}× "
+            f"(rate-limit / streaming corruption — see CLAUDE.md)"
+        ),
+        {"hit_count": hits, "api_retry_count": sig.api_retry_count},
+    )
 
 
 def _detect_empty_transcript(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
@@ -362,10 +400,14 @@ def _detect_empty_transcript(sig: TrialSignals) -> tuple[bool, str, dict[str, An
     ok at this layer."""
     if not sig.transcript_present_but_empty:
         return False, "", {}
-    return True, (
-        f"Agent transcript present but empty: {sig.empty_transcript_names} "
-        f"— harness launched but produced no output (patch is empty too)"
-    ), {"empty_transcripts": sig.empty_transcript_names}
+    return (
+        True,
+        (
+            f"Agent transcript present but empty: {sig.empty_transcript_names} "
+            f"— harness launched but produced no output (patch is empty too)"
+        ),
+        {"empty_transcripts": sig.empty_transcript_names},
+    )
 
 
 def _detect_no_agent_progress(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
@@ -375,26 +417,40 @@ def _detect_no_agent_progress(sig: TrialSignals) -> tuple[bool, str, dict[str, A
         return False, "", {}
     if sig.assistant_turn_count < MIN_TURNS_FOR_NO_PROGRESS:
         return False, "", {}
-    return True, (
-        f"Agent produced no edits in {sig.assistant_turn_count} turns "
-        f"(patch_bytes={sig.patch_bytes}, edit_calls=0)"
-    ), {
-        "patch_bytes": sig.patch_bytes,
-        "assistant_turns": sig.assistant_turn_count,
-        "all_tool_calls": sig.all_tool_calls,
-        "api_retry_count": sig.api_retry_count,
-    }
+    return (
+        True,
+        (
+            f"Agent produced no edits in {sig.assistant_turn_count} turns "
+            f"(patch_bytes={sig.patch_bytes}, edit_calls=0)"
+        ),
+        {
+            "patch_bytes": sig.patch_bytes,
+            "assistant_turns": sig.assistant_turn_count,
+            "all_tool_calls": sig.all_tool_calls,
+            "api_retry_count": sig.api_retry_count,
+        },
+    )
 
 
 _OPENCODE_PROVIDER_HINTS = (
-    "exceeded your current quota", "insufficient_quota", "provider_unavailable",
-    "resource_exhausted", "rate limit", "rate_limit", "overloaded",
-    "service unavailable", "bad gateway", "quota", "billing",
+    "exceeded your current quota",
+    "insufficient_quota",
+    "provider_unavailable",
+    "resource_exhausted",
+    "rate limit",
+    "rate_limit",
+    "overloaded",
+    "service unavailable",
+    "bad gateway",
+    "quota",
+    "billing",
 )
 _OPENCODE_PROVIDER_STATUS = ("429", "502", "503", "529")
 
 
-def _detect_opencode_provider_error(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
+def _detect_opencode_provider_error(
+    sig: TrialSignals,
+) -> tuple[bool, str, dict[str, Any]]:
     """An opencode {"type":"error"} event whose message names a concrete
     upstream-provider failure — quota/billing exhaustion, provider_unavailable,
     or a 429/5xx status. This is the OpenRouter-routed gpt-5.5 case: OpenAI
@@ -403,23 +459,30 @@ def _detect_opencode_provider_error(sig: TrialSignals) -> tuple[bool, str, dict[
     than) the generic opencode_backend_error / no_agent_progress — it pins the
     blame on the provider so these get re-run, not scored as agent failures."""
     hits = [
-        t for t in sig.provider_error_texts
+        t
+        for t in sig.provider_error_texts
         if any(h in t.lower() for h in _OPENCODE_PROVIDER_HINTS)
         or any(c in t for c in _OPENCODE_PROVIDER_STATUS)
     ]
     if not hits:
         return False, "", {}
-    return True, (
-        f"opencode upstream provider error on {len(hits)} event(s) "
-        f"(quota/billing/5xx/429 surfaced via OpenRouter) and the patch is empty"
-    ), {
-        "hit_count": len(hits),
-        "error_events": sig.backend_error_turns,
-        "sample": hits[0][:200],
-    }
+    return (
+        True,
+        (
+            f"opencode upstream provider error on {len(hits)} event(s) "
+            f"(quota/billing/5xx/429 surfaced via OpenRouter) and the patch is empty"
+        ),
+        {
+            "hit_count": len(hits),
+            "error_events": sig.backend_error_turns,
+            "sample": hits[0][:200],
+        },
+    )
 
 
-def _detect_opencode_backend_error(sig: TrialSignals) -> tuple[bool, str, dict[str, Any]]:
+def _detect_opencode_backend_error(
+    sig: TrialSignals,
+) -> tuple[bool, str, dict[str, Any]]:
     """opencode step(s) ended with reason=error — the codex OAuth backend
     returning 503/429/overloaded (turn ends with 0 output tokens). Reaches
     this detector only when the patch is empty (gated in classify_trial), so
@@ -428,15 +491,19 @@ def _detect_opencode_backend_error(sig: TrialSignals) -> tuple[bool, str, dict[s
     at 50 workers were silent codex errors the sentinel previously missed."""
     if sig.backend_error_turns < 1:
         return False, "", {}
-    return True, (
-        f"opencode backend errored on {sig.backend_error_turns}/"
-        f"{sig.assistant_turn_count} step(s) (codex 503/429/overloaded — "
-        f"turn ended with 0 tokens) and the patch is empty"
-    ), {
-        "backend_error_turns": sig.backend_error_turns,
-        "assistant_turns": sig.assistant_turn_count,
-        "patch_bytes": sig.patch_bytes,
-    }
+    return (
+        True,
+        (
+            f"opencode backend errored on {sig.backend_error_turns}/"
+            f"{sig.assistant_turn_count} step(s) (codex 503/429/overloaded — "
+            f"turn ended with 0 tokens) and the patch is empty"
+        ),
+        {
+            "backend_error_turns": sig.backend_error_turns,
+            "assistant_turns": sig.assistant_turn_count,
+            "patch_bytes": sig.patch_bytes,
+        },
+    )
 
 
 # Order matters: most specific provider signature first; the catch-all
@@ -490,8 +557,11 @@ def classify_trial(trial_dir: Path, strict: bool = False) -> InfraVerdict:
     }
     if has_real_patch and not strict:
         return InfraVerdict(
-            status="ok", reason="", detail="",
-            signals=[], evidence=base_evidence,
+            status="ok",
+            reason="",
+            detail="",
+            signals=[],
+            evidence=base_evidence,
         )
     for name, detector in DETECTORS:
         matched, detail, evidence = detector(sig)
@@ -504,8 +574,11 @@ def classify_trial(trial_dir: Path, strict: bool = False) -> InfraVerdict:
                 evidence={**evidence, **base_evidence},
             )
     return InfraVerdict(
-        status="ok", reason="", detail="",
-        signals=[], evidence=base_evidence,
+        status="ok",
+        reason="",
+        detail="",
+        signals=[],
+        evidence=base_evidence,
     )
 
 
@@ -653,7 +726,9 @@ def detect_A1_venv_pip(trial: Path) -> bool:
     if "Agent setup failed" not in tlog.read_text(errors="ignore"):
         return False
     stderr = trial / "agent" / "setup" / "stderr.txt"
-    return stderr.exists() and "Can not perform a '--user' install" in stderr.read_text(errors="ignore")
+    return stderr.exists() and "Can not perform a '--user' install" in stderr.read_text(
+        errors="ignore"
+    )
 
 
 def detect_A1b_minisweagent_posixpath(trial: Path) -> bool:
@@ -674,7 +749,9 @@ def detect_A2_e2b_429(trial: Path) -> bool:
 def detect_A3_verifier_timeout(trial: Path) -> bool:
     """A3: 600s verifier test.sh timeout."""
     tlog = trial / "trial.log"
-    return tlog.exists() and "Verifier execution timed out" in tlog.read_text(errors="ignore")
+    return tlog.exists() and "Verifier execution timed out" in tlog.read_text(
+        errors="ignore"
+    )
 
 
 def detect_B1_mini_badrequest(trial: Path) -> int:
@@ -710,7 +787,9 @@ def detect_B4_per_exec_cap(trial: Path) -> bool:
     try:
         res = _subprocess.run(
             ["grep", "-rlE", "exec capped at 1800s", str(trial)],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         return bool(res.stdout.strip())
     except Exception:
@@ -751,7 +830,9 @@ def detect_B8_tool_or_env_access_mismatch(trial: Path) -> bool:
 
 def detect_B9_final_patch_capture_gap(trial: Path) -> bool:
     """B9: final.patch empty/missing, but turn patches contain real git diffs."""
-    return _patch_is_empty_or_missing(trial / "agent" / "final.patch") and _has_real_turn_patch(trial)
+    return _patch_is_empty_or_missing(
+        trial / "agent" / "final.patch"
+    ) and _has_real_turn_patch(trial)
 
 
 def detect_B10_missing_result_or_artifacts(trial: Path) -> bool:
@@ -764,7 +845,9 @@ def detect_B10_missing_result_or_artifacts(trial: Path) -> bool:
         for name in ("mini-swe-agent.txt", "opencode.txt", "claude-code.txt")
     )
     has_reward = (trial / "verifier" / "reward.txt").exists()
-    return (not has_agent_patch and not has_agent_transcript) or (has_reward and not has_agent_transcript)
+    return (not has_agent_patch and not has_agent_transcript) or (
+        has_reward and not has_agent_transcript
+    )
 
 
 def detect_B11_empty_transcript(trial: Path) -> bool:
@@ -789,22 +872,58 @@ def detect_B11_empty_transcript(trial: Path) -> bool:
 # DO NOT need rerun — the model recovered through transient infra noise.
 
 INFRA_CODES_RERUN_WORTH = ("B2", "B3", "B7", "B8", "B9", "B10", "B11", "A2")
-INFRA_CODES_FAIR_ZERO   = ("B4", "B6", "A1", "A1b", "B1", "A3")
+INFRA_CODES_FAIR_ZERO = ("B4", "B6", "A1", "A1b", "B1", "A3")
 
 BUG_DETECTORS: list[tuple[str, str, Any]] = [
     ("A1", "venv pip --user install fail (mini-swe-agent setup)", detect_A1_venv_pip),
-    ("A1b", "mini-swe-agent CLI PosixPath('.') startup crash", detect_A1b_minisweagent_posixpath),
-    ("A2", "E2B 429 rate-limit retry exhausted (>100 concurrent sandboxes)", detect_A2_e2b_429),
+    (
+        "A1b",
+        "mini-swe-agent CLI PosixPath('.') startup crash",
+        detect_A1b_minisweagent_posixpath,
+    ),
+    (
+        "A2",
+        "E2B 429 rate-limit retry exhausted (>100 concurrent sandboxes)",
+        detect_A2_e2b_429,
+    ),
     ("A3", "Verifier 600s test.sh timeout", detect_A3_verifier_timeout),
     ("B2", "opencode RequestEntityTooLarge (codex body cap)", detect_B2_opencode_413),
-    ("B3", "opencode Type validation failed (oauth_proxy 503 leak)", detect_B3_opencode_typeval),
+    (
+        "B3",
+        "opencode Type validation failed (oauth_proxy 503 leak)",
+        detect_B3_opencode_typeval,
+    ),
     ("B4", "PER_EXEC_CAP_SEC 1800s wall-clock cap hit", detect_B4_per_exec_cap),
-    ("B6", "Harbor outer AgentTimeoutError (--agent-timeout)", detect_B6_outer_agent_timeout),
-    ("B7", "provider/proxy connection/rate-limit/auth/balance error", detect_B7_provider_or_proxy_error),
-    ("B8", "tool/env access mismatch (external_dir denied, pwsh missing)", detect_B8_tool_or_env_access_mismatch),
-    ("B9", "final.patch empty but turn patches contain real git diffs", detect_B9_final_patch_capture_gap),
-    ("B10", "missing result.json / incomplete trial artifacts", detect_B10_missing_result_or_artifacts),
-    ("B11", "agent transcript present but empty (harness launched, no output)", detect_B11_empty_transcript),
+    (
+        "B6",
+        "Harbor outer AgentTimeoutError (--agent-timeout)",
+        detect_B6_outer_agent_timeout,
+    ),
+    (
+        "B7",
+        "provider/proxy connection/rate-limit/auth/balance error",
+        detect_B7_provider_or_proxy_error,
+    ),
+    (
+        "B8",
+        "tool/env access mismatch (external_dir denied, pwsh missing)",
+        detect_B8_tool_or_env_access_mismatch,
+    ),
+    (
+        "B9",
+        "final.patch empty but turn patches contain real git diffs",
+        detect_B9_final_patch_capture_gap,
+    ),
+    (
+        "B10",
+        "missing result.json / incomplete trial artifacts",
+        detect_B10_missing_result_or_artifacts,
+    ),
+    (
+        "B11",
+        "agent transcript present but empty (harness launched, no output)",
+        detect_B11_empty_transcript,
+    ),
 ]
 
 
@@ -822,22 +941,34 @@ def classify_rerun_worthiness(trial: Path) -> dict:
         except Exception:
             pass
     reward_path = trial / "verifier" / "reward.txt"
-    patch_path  = trial / "agent" / "final.patch"
+    patch_path = trial / "agent" / "final.patch"
     has_reward = reward_path.exists()
     empty_patch = _patch_is_empty_or_missing(patch_path)
 
     infra_codes = {c for c in codes if c in INFRA_CODES_RERUN_WORTH}
     if not infra_codes:
-        return {"codes": sorted(codes), "worth_rerun": False,
-                "reason": "no infra-class signal (model failure or clean)"}
+        return {
+            "codes": sorted(codes),
+            "worth_rerun": False,
+            "reason": "no infra-class signal (model failure or clean)",
+        }
     if has_reward and not empty_patch:
-        return {"codes": sorted(codes), "worth_rerun": False,
-                "reason": f"infra ({sorted(infra_codes)}) was absorbed — model still produced reward + patch"}
+        return {
+            "codes": sorted(codes),
+            "worth_rerun": False,
+            "reason": f"infra ({sorted(infra_codes)}) was absorbed — model still produced reward + patch",
+        }
     if not has_reward:
-        return {"codes": sorted(codes), "worth_rerun": True,
-                "reason": f"infra ({sorted(infra_codes)}) + no reward.txt"}
-    return {"codes": sorted(codes), "worth_rerun": True,
-            "reason": f"infra ({sorted(infra_codes)}) + empty patch"}
+        return {
+            "codes": sorted(codes),
+            "worth_rerun": True,
+            "reason": f"infra ({sorted(infra_codes)}) + no reward.txt",
+        }
+    return {
+        "codes": sorted(codes),
+        "worth_rerun": True,
+        "reason": f"infra ({sorted(infra_codes)}) + empty patch",
+    }
 
 
 def partition_rerun_candidates(trials):
@@ -904,7 +1035,9 @@ def _cli_main(argv: list[str]) -> int:
     if n_with_hits == 0:
         print("✓ all detectors clean")
     else:
-        print(f"⚠ {n_with_hits} bug categories with hits — see analysis/INFRA_BUG_CHECKLIST.md")
+        print(
+            f"⚠ {n_with_hits} bug categories with hits — see analysis/INFRA_BUG_CHECKLIST.md"
+        )
 
     rerun_worth = []
     fair_zero_infra = []
@@ -927,4 +1060,5 @@ def _cli_main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     import sys as _sys
+
     _sys.exit(_cli_main(_sys.argv[1:]))

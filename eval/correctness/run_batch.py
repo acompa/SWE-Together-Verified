@@ -28,6 +28,7 @@ Plan file shape (JSON list):
       ...
     ]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -41,13 +42,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from eval.correctness.sandbox import (  # noqa: E402
+from eval.correctness._env import load_dotenv  # shared .env loader
+from eval.correctness.generate_task_goals import generate_one as _phase1_generate_one
+from eval.correctness.sandbox import (
     JudgeInputs,
     judge_timeout_for_task,
     run_judge_in_e2b,
 )
-from eval.correctness.generate_task_goals import generate_one as _phase1_generate_one
-from eval.correctness._env import load_dotenv  # shared .env loader
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE2_PROMPT = (
@@ -74,11 +75,17 @@ def _load_tests_files(task_dir: Path) -> dict[str, bytes]:
 def _derive_judge_score(rubric: dict, goal_results: list[dict]) -> tuple[float, str]:
     """Mechanical re-derivation: trust the rubric weights, not whatever score the
     judge guesses. Lets us catch self-contradicting judge output."""
-    weight_by_id = {g["id"]: float(g["weight"])
-                    for g in rubric.get("completeness_goals", [])}
+    weight_by_id = {
+        g["id"]: float(g["weight"]) for g in rubric.get("completeness_goals", [])
+    }
     met_by_id = {r["id"]: bool(r.get("met")) for r in goal_results}
-    score = round(sum(w * (1.0 if met_by_id.get(gid, False) else 0.0)
-                      for gid, w in weight_by_id.items()), 2)
+    score = round(
+        sum(
+            w * (1.0 if met_by_id.get(gid, False) else 0.0)
+            for gid, w in weight_by_id.items()
+        ),
+        2,
+    )
     if score >= 0.85:
         return score, "equivalent"
     if score >= 0.30:
@@ -86,23 +93,32 @@ def _derive_judge_score(rubric: dict, goal_results: list[dict]) -> tuple[float, 
     return score, "incorrect"
 
 
-async def _ensure_rubrics(task_dirs: set[Path], oauth_token: str,
-                          api_key: str | None, workers: int,
-                          force: bool) -> list[dict]:
+async def _ensure_rubrics(
+    task_dirs: set[Path],
+    oauth_token: str,
+    api_key: str | None,
+    workers: int,
+    force: bool,
+) -> list[dict]:
     """Phase 1 pre-pass — generate canonical_goals.json for any task missing one.
 
     Phase 1 is **once per task, frozen**. Without --force-rubric, tasks that
     already have a rubric are skipped (no LLM call) so this is a near-noop on
     well-warmed task suites."""
     pending = sorted(
-        td for td in task_dirs
-        if force or not (td / "canonical_goals.json").exists()
+        td for td in task_dirs if force or not (td / "canonical_goals.json").exists()
     )
     if not pending:
-        log.info("Phase 1: all %d tasks already have canonical_goals.json", len(task_dirs))
+        log.info(
+            "Phase 1: all %d tasks already have canonical_goals.json", len(task_dirs)
+        )
         return []
-    log.info("Phase 1: generating rubrics for %d task(s) (workers=%d, force=%s)",
-             len(pending), workers, force)
+    log.info(
+        "Phase 1: generating rubrics for %d task(s) (workers=%d, force=%s)",
+        len(pending),
+        workers,
+        force,
+    )
     sem = asyncio.Semaphore(workers)
 
     async def _bounded(td: Path) -> dict:
@@ -112,8 +128,13 @@ async def _ensure_rubrics(task_dirs: set[Path], oauth_token: str,
     return await asyncio.gather(*[_bounded(td) for td in pending])
 
 
-async def _phase2_one(job: dict, oauth_token: str, sem: asyncio.Semaphore,
-                      api_key: str | None, force: bool) -> dict:
+async def _phase2_one(
+    job: dict,
+    oauth_token: str,
+    sem: asyncio.Semaphore,
+    api_key: str | None,
+    force: bool,
+) -> dict:
     trial_dir = Path(job["trial_dir"]).expanduser()
     task_dir = Path(job["task_dir"]).expanduser()
     out_name = job.get("out_name") or "judge_verdict.json"
@@ -131,7 +152,9 @@ async def _phase2_one(job: dict, oauth_token: str, sem: asyncio.Semaphore,
     rubric_path = task_dir / "canonical_goals.json"
     if not rubric_path.exists():
         result["status"] = "skipped_no_rubric"
-        result["reason"] = f"Phase 1 did not produce {rubric_path.relative_to(REPO_ROOT)}"
+        result["reason"] = (
+            f"Phase 1 did not produce {rubric_path.relative_to(REPO_ROOT)}"
+        )
         return result
     rubric_text = rubric_path.read_text()
     try:
@@ -151,7 +174,11 @@ async def _phase2_one(job: dict, oauth_token: str, sem: asyncio.Semaphore,
         result["patch_bytes"] = len(agent_patch)
         return result
 
-    readme = (task_dir / "README.md").read_text() if (task_dir / "README.md").exists() else ""
+    readme = (
+        (task_dir / "README.md").read_text()
+        if (task_dir / "README.md").exists()
+        else ""
+    )
     usp = task_dir / "user_simulation_prompt.md"
     user_sim = usp.read_text() if usp.exists() else ""
     test_sh_p = task_dir / "tests" / "test.sh"
@@ -189,7 +216,11 @@ async def _phase2_one(job: dict, oauth_token: str, sem: asyncio.Semaphore,
             return result
         elapsed = round(time.time() - t0, 1)
 
-    verdict = dict(sb.verdict) if isinstance(sb.verdict, dict) else {"error": "non-dict verdict"}
+    verdict = (
+        dict(sb.verdict)
+        if isinstance(sb.verdict, dict)
+        else {"error": "non-dict verdict"}
+    )
     # Mechanical score re-derivation from frozen rubric weights × met flags.
     if "goal_results" in verdict:
         score, bucket = _derive_judge_score(rubric, verdict["goal_results"])
@@ -211,8 +242,9 @@ async def _phase2_one(job: dict, oauth_token: str, sem: asyncio.Semaphore,
     if js is not None and tr is not None:
         d = float(js) - float(tr)
         verdict["score_delta"] = round(d, 4)
-        verdict["direction"] = ("unchanged" if abs(d) < 1e-6
-                                else "upgrade" if d > 0 else "downgrade")
+        verdict["direction"] = (
+            "unchanged" if abs(d) < 1e-6 else "upgrade" if d > 0 else "downgrade"
+        )
     verdict["judge_elapsed_sec"] = elapsed
     verdict["sandbox_id"] = sb.sandbox_id
     verdict["judge_exit_code"] = sb.exit_code
@@ -228,9 +260,13 @@ async def _phase2_one(job: dict, oauth_token: str, sem: asyncio.Semaphore,
     result["verdict"] = verdict.get("verdict")
     result["direction"] = verdict.get("direction")
     result["elapsed_sec"] = elapsed
-    log.info("done %s score=%s verdict=%s elapsed=%.1fs",
-             trial_dir.name, result.get("judge_score"),
-             result.get("verdict"), elapsed)
+    log.info(
+        "done %s score=%s verdict=%s elapsed=%.1fs",
+        trial_dir.name,
+        result.get("judge_score"),
+        result.get("verdict"),
+        elapsed,
+    )
     return result
 
 
@@ -241,25 +277,44 @@ async def amain() -> int:
     )
     ap.add_argument("--plan", required=True, type=Path)
     ap.add_argument("--workers", type=int, default=10)
-    ap.add_argument("--out-name", default="judge_verdict.json",
-                    help="default filename inside each trial dir "
-                         "(plan entries' own out_name takes precedence)")
-    ap.add_argument("--force", action="store_true",
-                    help="Re-run Phase 2 over existing per-trial verdict files. "
-                         "Does NOT regenerate the frozen Phase 1 rubric — "
-                         "use --force-rubric for that.")
-    ap.add_argument("--force-rubric", action="store_true",
-                    help="Re-run Phase 1 even when canonical_goals.json exists. "
-                         "Use only when intentionally rebuilding rubrics.")
-    ap.add_argument("--phase1-workers", type=int, default=5,
-                    help="Concurrency cap for Phase 1 pre-pass (default: 5).")
-    ap.add_argument("--skip-phase1", action="store_true",
-                    help="Skip the Phase 1 pre-pass entirely; trials whose task "
-                         "is missing canonical_goals.json will report "
-                         "skipped_no_rubric.")
-    ap.add_argument("--summary", type=Path, default=None,
-                    help="Write JSON run-summary to this path "
-                         "(default: <plan>.summary.json)")
+    ap.add_argument(
+        "--out-name",
+        default="judge_verdict.json",
+        help="default filename inside each trial dir "
+        "(plan entries' own out_name takes precedence)",
+    )
+    ap.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-run Phase 2 over existing per-trial verdict files. "
+        "Does NOT regenerate the frozen Phase 1 rubric — "
+        "use --force-rubric for that.",
+    )
+    ap.add_argument(
+        "--force-rubric",
+        action="store_true",
+        help="Re-run Phase 1 even when canonical_goals.json exists. "
+        "Use only when intentionally rebuilding rubrics.",
+    )
+    ap.add_argument(
+        "--phase1-workers",
+        type=int,
+        default=5,
+        help="Concurrency cap for Phase 1 pre-pass (default: 5).",
+    )
+    ap.add_argument(
+        "--skip-phase1",
+        action="store_true",
+        help="Skip the Phase 1 pre-pass entirely; trials whose task "
+        "is missing canonical_goals.json will report "
+        "skipped_no_rubric.",
+    )
+    ap.add_argument(
+        "--summary",
+        type=Path,
+        default=None,
+        help="Write JSON run-summary to this path (default: <plan>.summary.json)",
+    )
     args = ap.parse_args()
 
     logging.basicConfig(
@@ -274,11 +329,15 @@ async def amain() -> int:
     api_key = os.environ.get("ANTHROPIC_API_KEY") or None
     oauth = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
     if not (api_key or oauth):
-        print("ERROR: need ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN",
-              file=sys.stderr)
+        print(
+            "ERROR: need ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN", file=sys.stderr
+        )
         return 2
-    auth_kind = ("ANTHROPIC_API_KEY (pay-per-token)" if api_key
-                 else "CLAUDE_CODE_OAUTH_TOKEN (subscription)")
+    auth_kind = (
+        "ANTHROPIC_API_KEY (pay-per-token)"
+        if api_key
+        else "CLAUDE_CODE_OAUTH_TOKEN (subscription)"
+    )
     log.info("judge auth: %s", auth_kind)
 
     if not args.plan.exists():
@@ -299,7 +358,11 @@ async def amain() -> int:
     if not args.skip_phase1:
         task_dirs = {Path(j["task_dir"]).expanduser() for j in jobs}
         phase1_results = await _ensure_rubrics(
-            task_dirs, oauth, api_key, args.phase1_workers, args.force_rubric,
+            task_dirs,
+            oauth,
+            api_key,
+            args.phase1_workers,
+            args.force_rubric,
         )
         p1_tally = Counter(r.get("status", "?") for r in phase1_results)
         if p1_tally:

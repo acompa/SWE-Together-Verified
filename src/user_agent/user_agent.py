@@ -6,6 +6,7 @@ when to send messages — questions, corrections, or new requirements.
 Uses conversation history (accumulated across turns) so the LLM can see what
 it already said. Uses tool-calling for structured decisions.
 """
+
 from __future__ import annotations
 
 import json
@@ -16,6 +17,7 @@ log = logging.getLogger(__name__)
 
 
 # ── Persona ──────────────────────────────────────────────────────────────
+
 
 @dataclass
 class UserPersona:
@@ -46,33 +48,45 @@ class UserPersona:
 # ── Tool schema ──────────────────────────────────────────────────────────
 
 ACTIONS = [
-    ("no-op", "Let the agent keep working. DEFAULT — use when the agent is "
-     "doing routine work or making reasonable progress. Only step in "
-     "when it matters.", {}),
-
-    ("question", "Ask about what the agent is doing or its results. "
-     "Examples: 'so what's dragging it down?', 'why didn't we assess them?', "
-     "'what are the scores now?'. Probes reasoning or requests status.",
-     {"content": ("string", "The question — natural, can be blunt or curious.")}),
-
-    ("redirect", "The agent went wrong, made a mistake, or is about to waste "
-     "effort. Correct its course. This includes cases where you'd stop the "
-     "agent mid-action to change direction. "
-     "Examples: 'wait, why didn't you launch one subagent for each one?', "
-     "'no, check if everything is valid', 'Wait you test run the GRPO script yet?', "
-     "'wait hold on sanity check, why so many errors?'. "
-     "Usually starts with 'wait'/'no'/'stop'/'hold on'.",
-     {"content": ("string", "Point out the problem and say what to do instead.")}),
-
-    ("new_requirement", "Add scope, pivot, or move to next sub-task. "
-     "Examples: 'can you improve the deploying multiple agents stuff', "
-     "'let's also check if the lm_head warning is benign'. Iterative direction.",
-     {"content": ("string", "The new requirement — 1 sentence or a few bullets.")}),
-
-    ("check_external", "Ask the agent to check a PR, issue, deployment, etc. "
-     "Examples: 'check the PR, we got 2 automated responses', "
-     "'Is this fixed? https://github.com/.../issues/124'.",
-     {"content": ("string", "What to check. May include URLs or names.")}),
+    (
+        "no-op",
+        "Let the agent keep working. DEFAULT — use when the agent is "
+        "doing routine work or making reasonable progress. Only step in "
+        "when it matters.",
+        {},
+    ),
+    (
+        "question",
+        "Ask about what the agent is doing or its results. "
+        "Examples: 'so what's dragging it down?', 'why didn't we assess them?', "
+        "'what are the scores now?'. Probes reasoning or requests status.",
+        {"content": ("string", "The question — natural, can be blunt or curious.")},
+    ),
+    (
+        "redirect",
+        "The agent went wrong, made a mistake, or is about to waste "
+        "effort. Correct its course. This includes cases where you'd stop the "
+        "agent mid-action to change direction. "
+        "Examples: 'wait, why didn't you launch one subagent for each one?', "
+        "'no, check if everything is valid', 'Wait you test run the GRPO script yet?', "
+        "'wait hold on sanity check, why so many errors?'. "
+        "Usually starts with 'wait'/'no'/'stop'/'hold on'.",
+        {"content": ("string", "Point out the problem and say what to do instead.")},
+    ),
+    (
+        "new_requirement",
+        "Add scope, pivot, or move to next sub-task. "
+        "Examples: 'can you improve the deploying multiple agents stuff', "
+        "'let's also check if the lm_head warning is benign'. Iterative direction.",
+        {"content": ("string", "The new requirement — 1 sentence or a few bullets.")},
+    ),
+    (
+        "check_external",
+        "Ask the agent to check a PR, issue, deployment, etc. "
+        "Examples: 'check the PR, we got 2 automated responses', "
+        "'Is this fixed? https://github.com/.../issues/124'.",
+        {"content": ("string", "What to check. May include URLs or names.")},
+    ),
 ]
 
 
@@ -85,18 +99,20 @@ def _build_tool_defs() -> list[dict]:
         for pname, (ptype, pdesc) in params.items():
             props[pname] = {"type": ptype, "description": pdesc}
             required.append(pname)
-        tools.append({
-            "type": "function",
-            "function": {
-                "name": name,
-                "description": desc,
-                "parameters": {
-                    "type": "object",
-                    "properties": props,
-                    **({"required": required} if required else {}),
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": desc,
+                    "parameters": {
+                        "type": "object",
+                        "properties": props,
+                        **({"required": required} if required else {}),
+                    },
                 },
-            },
-        })
+            }
+        )
     return tools
 
 
@@ -104,6 +120,7 @@ TOOL_DEFS = _build_tool_defs()
 
 
 # ── Decision dataclass ───────────────────────────────────────────────────
+
 
 @dataclass
 class UserDecision:
@@ -114,7 +131,11 @@ class UserDecision:
     raw_response: str = ""
 
     _NO_OP_MARKERS = {
-        "[silent — no-op]", "[no-op]", "[silent]", "no-op", "silent",
+        "[silent — no-op]",
+        "[no-op]",
+        "[silent]",
+        "no-op",
+        "silent",
         "(i stayed silent and let the agent keep working.)",
         "i stayed silent and let the agent keep working.",
     }
@@ -122,9 +143,11 @@ class UserDecision:
     @property
     def has_message(self) -> bool:
         stripped = self.content.strip() if self.content else ""
-        return (self.action != "no-op"
-                and bool(stripped)
-                and stripped.lower() not in self._NO_OP_MARKERS)
+        return (
+            self.action != "no-op"
+            and bool(stripped)
+            and stripped.lower() not in self._NO_OP_MARKERS
+        )
 
     def format_for_injection(self) -> str:
         return self.content
@@ -143,7 +166,9 @@ class UserDecision:
 
         # Include reasoning if it's genuine model output (not internal markers)
         reasoning = self.raw_response.strip() if self.raw_response else ""
-        if reasoning and not any(reasoning.startswith(p) for p in self._INTERNAL_PREFIXES):
+        if reasoning and not any(
+            reasoning.startswith(p) for p in self._INTERNAL_PREFIXES
+        ):
             # Avoid duplicating content that's identical to the message
             if reasoning != self.content.strip():
                 parts.append(reasoning)
@@ -198,6 +223,7 @@ Rules:
 
 # ── UserAgent ────────────────────────────────────────────────────────────
 
+
 class UserAgent:
     """Simulated user that watches an action agent and decides when to talk.
 
@@ -207,8 +233,14 @@ class UserAgent:
 
     VERSION = "0.11.0"  # see CHANGELOG.md
 
-    def __init__(self, llm, original_user_messages=None, persona=None,
-                 session_analysis="", max_messages=None):
+    def __init__(
+        self,
+        llm,
+        original_user_messages=None,
+        persona=None,
+        session_analysis="",
+        max_messages=None,
+    ):
         self._llm = llm
         self._ground_truth = original_user_messages or []
         self._persona = persona or UserPersona()
@@ -262,9 +294,15 @@ class UserAgent:
         # LiteLLM doesn't create an empty trailing user message that
         # triggers Anthropic's "cache_control on empty text" error.
         turn_content = self._build_turn_summary(
-            task_description, recent_trajectory, latest_observation,
-            latest_analysis, step_count, is_completion_attempt,
-            elapsed_sec, turn_duration_sec, code_changes_diff,
+            task_description,
+            recent_trajectory,
+            latest_observation,
+            latest_analysis,
+            step_count,
+            is_completion_attempt,
+            elapsed_sec,
+            turn_duration_sec,
+            code_changes_diff,
         )
 
         # Prepend system message in-band (as a "system" role message) so
@@ -297,7 +335,8 @@ class UserAgent:
             if decision.raw_response.startswith("fallback_noop:"):
                 log.info("UserAgent: tool_choice=required failed, retrying")
                 resp = await self._llm.call(
-                    prompt=turn_content + "\n\nYou MUST call one of the provided tools.",
+                    prompt=turn_content
+                    + "\n\nYou MUST call one of the provided tools.",
                     message_history=history_with_sys,
                     tools=TOOL_DEFS,
                 )
@@ -310,7 +349,9 @@ class UserAgent:
         # Store the full response (reasoning + decision) so the model can see
         # its own prior thought process on subsequent turns.
         self._messages.append({"role": "user", "content": turn_content})
-        self._messages.append({"role": "assistant", "content": decision.format_for_history()})
+        self._messages.append(
+            {"role": "assistant", "content": decision.format_for_history()}
+        )
         if decision.has_message:
             self.message_count += 1
         else:
@@ -349,9 +390,15 @@ class UserAgent:
         return f"{hours}h {remaining_min}min"
 
     def _build_turn_summary(
-        self, task, trajectory, observation, analysis,
-        step, is_completion,
-        elapsed_sec=0.0, turn_duration_sec=0.0,
+        self,
+        task,
+        trajectory,
+        observation,
+        analysis,
+        step,
+        is_completion,
+        elapsed_sec=0.0,
+        turn_duration_sec=0.0,
         code_changes_diff: str = "",
     ) -> str:
         sections = [f"## Turn {step}"]
@@ -360,7 +407,9 @@ class UserAgent:
         if elapsed_sec > 0:
             timing_parts = [f"Elapsed: {self._format_duration(elapsed_sec)}"]
             if turn_duration_sec > 0:
-                timing_parts.append(f"this turn took {self._format_duration(turn_duration_sec)}")
+                timing_parts.append(
+                    f"this turn took {self._format_duration(turn_duration_sec)}"
+                )
             sections.append(f"**Timing:** {', '.join(timing_parts)}")
 
         if is_completion:
@@ -410,8 +459,16 @@ class UserAgent:
         # litellm returns ChatCompletionMessageToolCall objects or dicts
         if hasattr(tc, "function"):
             fn = tc.function
-            name = getattr(fn, "name", "wait") if hasattr(fn, "name") else fn.get("name", "wait")
-            raw_args = getattr(fn, "arguments", "{}") if hasattr(fn, "arguments") else fn.get("arguments", "{}")
+            name = (
+                getattr(fn, "name", "wait")
+                if hasattr(fn, "name")
+                else fn.get("name", "wait")
+            )
+            raw_args = (
+                getattr(fn, "arguments", "{}")
+                if hasattr(fn, "arguments")
+                else fn.get("arguments", "{}")
+            )
         else:
             fn = tc.get("function", {})
             name = fn.get("name", "wait")
@@ -427,8 +484,16 @@ class UserAgent:
         # Guard: LLM sometimes calls a message tool (question/redirect) but
         # puts a no-op marker as the content — catch and convert to no-op.
         _NOOP_MARKERS = ("silent", "no-op", "no op", "stayed silent", "let the agent")
-        if name != "no-op" and content and any(m in content.lower() for m in _NOOP_MARKERS):
-            log.info("UserAgent: converting %s(%r) to no-op (content looks like no-op)", name, content[:60])
+        if (
+            name != "no-op"
+            and content
+            and any(m in content.lower() for m in _NOOP_MARKERS)
+        ):
+            log.info(
+                "UserAgent: converting %s(%r) to no-op (content looks like no-op)",
+                name,
+                content[:60],
+            )
             return UserDecision(action="no-op", raw_response=f"noop_guard:{content}")
 
         return UserDecision(
@@ -449,36 +514,70 @@ class UserAgent:
 
         # Obvious no-ops — model said "silent" as text instead of tool call
         _NOOP_PHRASES = (
-            "(i stayed silent", "i stayed silent", "stayed silent",
-            "no-op", "noop", "[silent", "silent —",
-            "→ no-op", "let the agent keep working",
+            "(i stayed silent",
+            "i stayed silent",
+            "stayed silent",
+            "no-op",
+            "noop",
+            "[silent",
+            "silent —",
+            "→ no-op",
+            "let the agent keep working",
         )
         if any(lower.startswith(p) or p in lower for p in _NOOP_PHRASES):
-            return UserDecision(action="no-op", raw_response=f"fallback_noop:{stripped[:200]}")
+            return UserDecision(
+                action="no-op", raw_response=f"fallback_noop:{stripped[:200]}"
+            )
 
         # Model used our history format: "→ action: content"
         if stripped.startswith("→ "):
             import re
-            m = re.match(r"→\s*(redirect|question|new_requirement|check_external):\s*(.*)", stripped, re.DOTALL)
+
+            m = re.match(
+                r"→\s*(redirect|question|new_requirement|check_external):\s*(.*)",
+                stripped,
+                re.DOTALL,
+            )
             if m:
                 action, content = m.group(1), m.group(2).strip()
                 if content:
                     log.info("UserAgent: recovered %s from text fallback", action)
-                    return UserDecision(action=action, content=content, raw_response=f"fallback_recovered:{stripped[:200]}")
+                    return UserDecision(
+                        action=action,
+                        content=content,
+                        raw_response=f"fallback_recovered:{stripped[:200]}",
+                    )
 
         # Model returned what looks like a real user message (not reasoning).
         # Heuristic: short text (<500 chars) without analysis/reflection markers
         # is likely an intended message. Longer text is usually reasoning/thinking.
         _REASONING_MARKERS = (
-            "session analysis", "ground truth", "looking at", "reflecting",
-            "i need to check", "let me wait", "the agent has", "the agent is",
-            "according to", "i should", "i'll wait",
+            "session analysis",
+            "ground truth",
+            "looking at",
+            "reflecting",
+            "i need to check",
+            "let me wait",
+            "the agent has",
+            "the agent is",
+            "according to",
+            "i should",
+            "i'll wait",
         )
         is_reasoning = any(m in lower for m in _REASONING_MARKERS)
 
         if not is_reasoning and len(stripped) < 500 and stripped:
-            log.info("UserAgent: recovered message from text fallback (%d chars)", len(stripped))
-            return UserDecision(action="redirect", content=stripped, raw_response=f"fallback_recovered:{stripped[:200]}")
+            log.info(
+                "UserAgent: recovered message from text fallback (%d chars)",
+                len(stripped),
+            )
+            return UserDecision(
+                action="redirect",
+                content=stripped,
+                raw_response=f"fallback_recovered:{stripped[:200]}",
+            )
 
         # Default: treat as no-op (model was thinking aloud, not messaging)
-        return UserDecision(action="no-op", raw_response=f"fallback_noop:{stripped[:200]}")
+        return UserDecision(
+            action="no-op", raw_response=f"fallback_noop:{stripped[:200]}"
+        )
