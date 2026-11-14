@@ -5,24 +5,24 @@
   "repo_id": "comfyanonymous/ComfyUI",
   "is_agent_author": true,
   "files_changed_count": 1,
-  "total_additions": 9,
-  "total_deletions": 2,
+  "total_additions": 11,
+  "total_deletions": 4,
   "commit_message": "[reconstructed from session messages]",
   "files_changed": "M\tcomfy/text_encoders/llama.py\n",
   "numstat": [
-    "9\t2\tcomfy/text_encoders/llama.py"
+    "11\t4\tcomfy/text_encoders/llama.py"
   ],
-  "patch": "diff --git a/comfy/text_encoders/llama.py b/comfy/text_encoders/llama.py\nindex 0d07ac8..96e86fb 100644\n--- a/comfy/text_encoders/llama.py\n+++ b/comfy/text_encoders/llama.py\n@@ -177,7 +177,7 @@ class Gemma3_4B_Config:\n     num_key_value_heads: int = 4\n     max_position_embeddings: int = 131072\n     rms_norm_eps: float = 1e-6\n-    rope_theta = [10000.0, 1000000.0]\n+    rope_theta = [1000000.0, 10000.0]\n     transformer_type: str = \"gemma3\"\n     head_dim = 256\n     rms_norm_add = True\n@@ -387,7 +387,14 @@ class TransformerBlockGemma2(nn.Module):\n         if self.transformer_type == 'gemma3':\n             if self.sliding_attention:\n                 if x.shape[1] > self.sliding_attention:\n-                    logging.warning(\"Warning: sliding attention not implemented, results may be incorrect\")\n+                    sliding_mask = torch.ones(x.shape[1], x.shape[1], device=x.device, dtype=torch.bool)\n+                    sliding_mask = torch.triu(sliding_mask, diagonal=-self.sliding_attention)\n+                    window_mask = torch.zeros((x.shape[1], x.shape[1]), device=x.device, dtype=x.dtype)\n+                    window_mask.masked_fill_(~sliding_mask, float(\"-inf\"))\n+                    if attention_mask is not None:\n+                        attention_mask = attention_mask + window_mask\n+                    else:\n+                        attention_mask = window_mask\n                 freqs_cis = freqs_cis[1]\n             else:\n                 freqs_cis = freqs_cis[0]\n",
+  "patch": "diff --git a/comfy/text_encoders/llama.py b/comfy/text_encoders/llama.py\nindex 0d07ac8..15225d4 100644\n--- a/comfy/text_encoders/llama.py\n+++ b/comfy/text_encoders/llama.py\n@@ -177,7 +177,7 @@ class Gemma3_4B_Config:\n     num_key_value_heads: int = 4\n     max_position_embeddings: int = 131072\n     rms_norm_eps: float = 1e-6\n-    rope_theta = [10000.0, 1000000.0]\n+    rope_theta = [1000000.0, 10000.0]\n     transformer_type: str = \"gemma3\"\n     head_dim = 256\n     rms_norm_add = True\n@@ -186,7 +186,7 @@ class Gemma3_4B_Config:\n     rope_dims = None\n     q_norm = \"gemma3\"\n     k_norm = \"gemma3\"\n-    sliding_attention = [False, False, False, False, False, 1024]\n+    sliding_attention = [1024, 1024, 1024, 1024, 1024, False]\n     rope_scale = [1.0, 8.0]\n     final_norm: bool = True\n \n@@ -370,7 +370,7 @@ class TransformerBlockGemma2(nn.Module):\n         self.pre_feedforward_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps, add=config.rms_norm_add, device=device, dtype=dtype)\n         self.post_feedforward_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps, add=config.rms_norm_add, device=device, dtype=dtype)\n \n-        if config.sliding_attention is not None:  # TODO: implement. (Not that necessary since models are trained on less than 1024 tokens)\n+        if config.sliding_attention is not None:\n             self.sliding_attention = config.sliding_attention[index % len(config.sliding_attention)]\n         else:\n             self.sliding_attention = False\n@@ -387,7 +387,14 @@ class TransformerBlockGemma2(nn.Module):\n         if self.transformer_type == 'gemma3':\n             if self.sliding_attention:\n                 if x.shape[1] > self.sliding_attention:\n-                    logging.warning(\"Warning: sliding attention not implemented, results may be incorrect\")\n+                    sliding_mask = torch.ones(x.shape[1], x.shape[1], device=x.device, dtype=torch.bool)\n+                    sliding_mask = torch.triu(sliding_mask, diagonal=-self.sliding_attention)\n+                    window_mask = torch.zeros((x.shape[1], x.shape[1]), device=x.device, dtype=x.dtype)\n+                    window_mask.masked_fill_(~sliding_mask, float(\"-inf\"))\n+                    if attention_mask is not None:\n+                        attention_mask = attention_mask + window_mask\n+                    else:\n+                        attention_mask = window_mask\n                 freqs_cis = freqs_cis[1]\n             else:\n                 freqs_cis = freqs_cis[0]\n",
   "_source": "comfyui",
-  "_reconstruction": "tool_replay",
-  "_fidelity": "exact",
+  "_reconstruction": "reference_amended",
+  "_fidelity": "high",
   "_reconstruction_warnings": [],
   "_base_commit": "1ca89b810e921efce95fb4d254a8c6c93180450b",
   "_repo_url": "https://github.com/comfyanonymous/ComfyUI",
   "_task_name": "comfyui-gemma3-sliding-window",
   "_n_mutating_ops": 3,
   "_canonical_source_path": "data-pipeline/artifacts_comfyui/canonical_patches/ad23fc35-7c07-4f09-bdd5-13ce23c28ce9.json",
-  "_sync_note": "Auto-synced 2026-05-14 after Fix B (WRITE/EDIT tool aliases) recovered this canonical. Edit source, not this copy.",
+  "_sync_note": "Rebuilt in this repo for MLE-85 (oracle audit 2026-11-12, group D); see _rebuild. This file, not the data-pipeline canonical source, is now authoritative for this task.",
   "_review": {
     "status": "APPROVED",
     "reviewer": "subagent-batch-ad",
@@ -44,5 +44,16 @@
     "note": "hdr=1/fc=1 +9/9 -2/2 hunks=2"
   },
   "_instruction_verbatim_enforced": true,
-  "_instruction_pii_redacted": false
+  "_instruction_pii_redacted": false,
+  "_rebuild": {
+    "date": "2026-11-13",
+    "issue": "MLE-85",
+    "audit": "oracle audit 2026-11-12 (group D)",
+    "source": "existing session tool_replay reference (comfy/text_encoders/llama.py) plus Gemma3 layer pattern and TODO cleanup matching upstream ComfyUI master / HF Gemma3",
+    "replaced": {
+      "_reconstruction": "tool_replay",
+      "_fidelity": "exact"
+    },
+    "note": "Adds Gemma3_4B_Config.sliding_attention = [1024]*5 + [False] (HF Gemma3: layers 0-4 of every 6 are local, layer 5 global; upstream ComfyUI uses the same list) and drops the stale '# TODO: implement.' comment; the session's rope_theta swap and window mask are kept."
+  }
 }
