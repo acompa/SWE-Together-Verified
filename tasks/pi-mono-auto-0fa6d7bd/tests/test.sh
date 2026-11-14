@@ -213,10 +213,13 @@ node -e "
 const fs = require('fs');
 const cur = fs.readFileSync('$TOOL_EXEC','utf8');
 const base = fs.readFileSync('$BASE_TE','utf8');
-// look for a setInterval(..., 1000) and a clearInterval
-const hasSet = /setInterval\s*\([^)]*,\s*1000\b/.test(cur);
+// look for a setInterval(..., 1000) and a clearInterval. The callback may be
+// an arrow function, so the args can contain parens: '[^)]*' could not get
+// past the ')' in '() => {', so allow any text up to ', 1000)'.
+const SET_1000 = /setInterval\s*\([\s\S]{0,800}?,\s*1000\s*\)/;
+const hasSet = SET_1000.test(cur);
 const hasClear = /clearInterval\s*\(/.test(cur);
-const baseHadSet = /setInterval\s*\([^)]*,\s*1000\b/.test(base);
+const baseHadSet = SET_1000.test(base);
 process.exit((hasSet && hasClear && !baseHadSet) ? 0 : 1);
 " 2>/dev/null
 F2P4=$?
@@ -258,7 +261,28 @@ const lower = src;
 // Find indices of key markers
 const idxResultRender = (() => {
   const m = lower.match(/resultRenderer\s*\(/);
-  return m ? m.index : -1;
+  if (m) return m.index;
+  // At this base there is no resultRenderer(): bash output is rendered by
+  // renderBashContent(). Use the last output addChild( in that method (one
+  // that is not the timing line itself) as the marker.
+  const d = lower.match(/\n\s*(?:private\s+|protected\s+|public\s+)?renderBashContent\s*\([^)]*\)[^{;]*\{/);
+  if (!d) return -1;
+  let i = d.index + d[0].length, depth = 1;
+  while (i < lower.length && depth > 0) {
+    const c = lower[i];
+    if (c === '{') depth++; else if (c === '}') depth--;
+    i++;
+  }
+  const body = lower.slice(d.index, i);
+  let last = -1;
+  const re = /addChild\s*\(/g;
+  let a;
+  while ((a = re.exec(body)) !== null) {
+    const end = body.indexOf(';', a.index);
+    const stmt = body.slice(a.index, end === -1 ? body.length : end);
+    if (!/Elapsed|Took|label|[Dd]uration/.test(stmt)) last = d.index + a.index;
+  }
+  return last;
 })();
 const idxTimingAdd = (() => {
   // a Text(...) construction containing Elapsed or Took followed somewhere by addChild

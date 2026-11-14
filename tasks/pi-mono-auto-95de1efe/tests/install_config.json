@@ -5,9 +5,9 @@
   "test_cmd": "bun x vitest run --reporter=verbose 2>&1",
   "repo_dir": "/workspace/pi-mono",
   "FAIL_TO_PASS": [
-    "failed registerProvider does not persist invalid streamSimple config",
-    "failed registerProvider does not remove existing provider models",
-    "bindCore ignores invalid queued registrations and reports extension error"
+    "packages/coding-agent/test/model-registry.test.ts > ModelRegistry > dynamic provider lifecycle > failed registerProvider does not persist invalid streamSimple config",
+    "packages/coding-agent/test/model-registry.test.ts > ModelRegistry > dynamic provider lifecycle > failed registerProvider does not remove existing provider models",
+    "packages/coding-agent/test/extensions-runner.test.ts > ExtensionRunner > provider registration > bindCore ignores invalid queued registrations and reports extension error"
   ],
   "PASS_TO_PASS": [],
   "_upgraded_from_legacy": true,

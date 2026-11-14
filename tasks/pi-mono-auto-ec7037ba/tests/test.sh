@@ -267,6 +267,34 @@ for (const [name, fn] of fns) {
   }
 }
 
+// The module exports a provider class (CombinedAutocompleteProvider), not
+// free functions, and the fix lives in its applyCompletion(): calling the
+// class without `new` throws, so the loop above finds nothing. Construct each
+// exported class that has applyCompletion and apply an "@" file-attachment
+// completion for a directory item and a file item. Each result is reported
+// as the edited line, with a trailing " " appended if the cursor does not end
+// up at the end of the inserted text.
+for (const [name, Cls] of Object.entries(mod)) {
+  if (typeof Cls !== 'function' || !Cls.prototype || typeof Cls.prototype.applyCompletion !== 'function') continue;
+  let inst;
+  try { inst = new Cls([], sandbox); } catch (e) { continue; }
+  const items = [
+    { value: 'src/', label: 'src/' },
+    { value: 'README.md', label: 'README.md' },
+  ];
+  const out = [];
+  for (const item of items) {
+    try {
+      let r = inst.applyCompletion(['@sr'], 0, 3, item, '@sr');
+      if (r && typeof r.then === 'function') r = await r;
+      if (!r || !Array.isArray(r.lines)) continue;
+      const line = String(r.lines[r.cursorLine ?? 0] ?? '');
+      out.push({ insertText: r.cursorCol === line.length ? line : line + ' ' });
+    } catch (e) { /* swallow */ }
+  }
+  if (out.length) results[`${name}.applyCompletion`] = out;
+}
+
 console.log(JSON.stringify({ exports: Object.keys(mod), fns: fns.map(f => f[0]), results }));
 PROBE
 

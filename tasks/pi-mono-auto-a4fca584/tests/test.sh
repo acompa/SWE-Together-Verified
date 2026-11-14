@@ -77,7 +77,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PackageManager } from "../src/core/package-manager.js";
+// PackageManager is an interface at this base; the class is DefaultPackageManager.
+import { DefaultPackageManager } from "../src/core/package-manager.js";
 import { SettingsManager } from "../src/core/settings-manager.js";
 
 describe("local extension install/remove (bench)", () => {
@@ -85,7 +86,7 @@ describe("local extension install/remove (bench)", () => {
 	let agentDir: string;
 	let projectDir: string;
 	let settingsManager: SettingsManager;
-	let packageManager: PackageManager;
+	let packageManager: DefaultPackageManager;
 
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "pi-local-bench-"));
@@ -95,8 +96,8 @@ describe("local extension install/remove (bench)", () => {
 		mkdirSync(join(projectDir, ".pi"), { recursive: true });
 		mkdirSync(join(projectDir, "extensions"), { recursive: true });
 		writeFileSync(join(projectDir, "extensions", "my-ext.ts"), "export default {};");
-		settingsManager = new SettingsManager({ agentDir, cwd: projectDir } as any);
-		packageManager = new PackageManager({
+		settingsManager = SettingsManager.create(projectDir, agentDir);
+		packageManager = new DefaultPackageManager({
 			settingsManager,
 			agentDir,
 			cwd: projectDir,
@@ -148,7 +149,7 @@ TEST_EOF
 
 echo ""
 echo "=== F2P: Running bench tests ==="
-F2P_OUTPUT=$(cd "$PKG_DIR" && timeout 300 npx vitest --run test/local-install-bench.test.ts 2>&1)
+F2P_OUTPUT=$(cd "$PKG_DIR" && timeout 300 npx vitest --run --reporter=verbose test/local-install-bench.test.ts 2>&1)
 echo "$F2P_OUTPUT" | tail -60
 
 # Cleanup the test file regardless
@@ -212,7 +213,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PackageManager } from "../src/core/package-manager.js";
+// PackageManager is an interface at this base; the class is DefaultPackageManager.
+import { DefaultPackageManager } from "../src/core/package-manager.js";
 import { SettingsManager } from "../src/core/settings-manager.js";
 
 describe("local extension install/remove (bench)", () => {
@@ -220,7 +222,7 @@ describe("local extension install/remove (bench)", () => {
 	let agentDir: string;
 	let projectDir: string;
 	let settingsManager: SettingsManager;
-	let packageManager: PackageManager;
+	let packageManager: DefaultPackageManager;
 
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "pi-local-bench-"));
@@ -230,8 +232,8 @@ describe("local extension install/remove (bench)", () => {
 		mkdirSync(join(projectDir, ".pi"), { recursive: true });
 		mkdirSync(join(projectDir, "extensions"), { recursive: true });
 		writeFileSync(join(projectDir, "extensions", "my-ext.ts"), "export default {};");
-		settingsManager = new SettingsManager({ agentDir, cwd: projectDir } as any);
-		packageManager = new PackageManager({
+		settingsManager = SettingsManager.create(projectDir, agentDir);
+		packageManager = new DefaultPackageManager({
 			settingsManager,
 			agentDir,
 			cwd: projectDir,
@@ -282,7 +284,7 @@ describe("local extension install/remove (bench)", () => {
 });
 TEST_EOF
 
-F2P_OUTPUT=$(cd "$PKG_DIR" && timeout 300 npx vitest --run test/local-install-bench.test.ts 2>&1)
+F2P_OUTPUT=$(cd "$PKG_DIR" && timeout 300 npx vitest --run --reporter=verbose test/local-install-bench.test.ts 2>&1)
 echo "$F2P_OUTPUT" | tail -80
 
 # Reset score and re-evaluate against the final test file

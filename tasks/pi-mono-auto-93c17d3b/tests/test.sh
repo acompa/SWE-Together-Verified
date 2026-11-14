@@ -432,7 +432,7 @@ if (action === "signal-roundtrip") {
     // Activate the extension
     await activate();
     // Run a before_agent_start (some implementations inject prompt here)
-    await callBeforeAgentStart();
+    const startResult = await callBeforeAgentStart();
 
     // Inspect what the activation/before-start put into context
     const sysHints: string[] = [];
@@ -442,8 +442,23 @@ if (action === "signal-roundtrip") {
     console.log("SESSION_MESSAGE_COUNT=" + sessionMessages.length);
     console.log("SESSION_HINTS=" + sysHints.join("||").slice(0, 4000));
 
-    // Use extraText (signal token list) — feed several known signal token formats
+    // Only reactions to the streamed signals count: the activation command's
+    // own toast (e.g. "signaling enabled") is not a signal reaction.
+    const notif0 = notifications.length;
+    const widget0 = setWidgetCalls;
+    const history0 = widgetHistory.length;
+    const events0 = events.length;
+
+    // The instruction leaves the marker text to the implementation, so
+    // stream the [[...]] markers the extension itself told the model to emit
+    // (in its injected session message or system prompt), plus a few common
+    // spellings as a fallback.
+    const injected = sysHints.join("\n") + "\n" +
+        ((startResult && typeof startResult.systemPrompt === "string") ? startResult.systemPrompt : "");
+    const injectedTokens = Array.from(new Set(injected.match(/\[\[[A-Za-z0-9_:.-]+\]\]/g) || []));
+    console.log("INJECTED_TOKENS=" + injectedTokens.join(","));
     const candidates = [
+        ...injectedTokens.map((tok) => `Hello ${tok} world`),
         "Hello [[SIGNAL_OPEN_UI]] world",
         "Hello [[OPEN_UI]] world",
         "Hello [[SHOW_UI]] world",
@@ -457,16 +472,16 @@ if (action === "signal-roundtrip") {
         await streamMessage(t);
     }
 
-    console.log("NOTIFICATIONS=" + notifications.length);
-    for (const n of notifications) {
+    console.log("NOTIFICATIONS=" + (notifications.length - notif0));
+    for (const n of notifications.slice(notif0)) {
         console.log("NOTIFY: " + JSON.stringify(n));
     }
-    console.log("SET_WIDGET_CALLS=" + setWidgetCalls);
-    console.log("WIDGET_HISTORY_COUNT=" + widgetHistory.length);
-    for (const h of widgetHistory) {
+    console.log("SET_WIDGET_CALLS=" + (setWidgetCalls - widget0));
+    console.log("WIDGET_HISTORY_COUNT=" + (widgetHistory.length - history0));
+    for (const h of widgetHistory.slice(history0)) {
         console.log("WIDGET: id=" + h.id + " value=" + (h.w === undefined ? "undefined" : "set"));
     }
-    console.log("EVENTS_EMITTED=" + events.length);
+    console.log("EVENTS_EMITTED=" + (events.length - events0));
     process.exit(0);
 }
 

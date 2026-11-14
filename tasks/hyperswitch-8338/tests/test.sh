@@ -149,8 +149,13 @@ award 0.060 $G3 "filters.rs get_auth_events_filter_for_dimension uses AuthInfo"
 # ----------------------------------------------------------------------------
 G4=1
 if [ -f "$ANALYTICS_LIB" ]; then
+    # Capture the signature only: from the fn line through the first line that
+    # ends in `{`. The old range ended on a bare `{` line, which never occurs
+    # (rustfmt puts `{` after the return type), so it ran to EOF and picked up
+    # get_api_event_metrics' untouched `merchant_id: &...MerchantId`.
     LIB_FN=$(awk '
-        /pub async fn get_auth_event_metrics/,/^[[:space:]]*\{[[:space:]]*$/ {print}
+        /pub async fn get_auth_event_metrics/ {f=1}
+        f {print; if ($0 ~ /\{[[:space:]]*$/) exit}
     ' "$ANALYTICS_LIB" 2>/dev/null)
     if [ -n "$LIB_FN" ]; then
         if echo "$LIB_FN" | grep -q 'AuthInfo' && \

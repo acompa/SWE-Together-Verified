@@ -362,7 +362,11 @@ const combined=allowed+"\n"+atStart+"\n"+inCtx;
 // Reject if isSlashMenuAllowed body is unchanged from buggy base and
 // neither of the other two methods adds an emptiness check.
 const buggyAllowed=/^\s*return\s+this\.state\.cursorLine\s*===\s*0\s*;\s*$/m.test(allowed.trim()) && allowed.trim().split(/\n/).length<=2;
-const hasEmptinessSignal=/lines\.length\s*===\s*1/.test(combined) || /lines\.slice\s*\(\s*1\s*\)/.test(combined) || /\.every\s*\(/.test(combined) || /lines\.some\s*\(/.test(combined) || /getText\s*\(\s*\)\s*\.\s*trim/.test(combined);
+const hasEmptinessSignal=/lines\.length\s*===\s*1/.test(combined) || /lines\.slice\s*\(\s*1\s*\)/.test(combined) || /\.every\s*\(/.test(combined) || /lines\.some\s*\(/.test(combined) || /getText\s*\(\s*\)\s*\.\s*trim/.test(combined)
+  // A loop over the editor lines that trims each one (e.g. `for (let i = 0;
+  // i < this.state.lines.length; i++) { ... lines[i].trim() !== "" ... }`) is
+  // the same emptiness check written as a for/for-of loop.
+  || /for\s*\([^)]*\blines\b[\s\S]*?\.trim\s*\(/.test(combined);
 if(!hasEmptinessSignal){process.exit(1);}
 process.exit(0);
 ' "$EDITOR_FILE"

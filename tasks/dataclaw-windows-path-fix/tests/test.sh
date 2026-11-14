@@ -18,6 +18,10 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 0
 fi
 
+# GATE 6 runs `python3 -m pytest`; the image has no pytest, so install it
+# before scoring (it used to be installed only after reward.txt was written).
+python3 -m pip install -q pytest >/dev/null 2>&1 || pip install -q pytest >/dev/null 2>&1 || true
+
 SCORE=$(python3 << 'PYEOF'
 existing = 0.0  # injected: legacy restoration (avoid NameError)
 import sys, os, re, subprocess
@@ -313,7 +317,6 @@ fi
 echo "$REWARD" > /logs/verifier/reward.txt
 
 # ---- inner-claude upstream gates ----
-pip install pytest -q 2>/dev/null || true
 
 # F2P gate 1: anonymize_path Windows backslash paths
 python3 -c "
