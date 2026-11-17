@@ -1,0 +1,12 @@
+[files]
+# Task directories are benchmark data and external/ is vendored harbor; fixing
+# their spelling would change the benchmark or the vendored copy.
+extend-exclude = ["tasks/", "external/"]
+
+[default]
+# A truncated trial dir name, quoted in a docstring.
+extend-ignore-re = ["layou__"]
+
+[default.extend-words]
+nd = "nd"  # Not Diamond
+ba = "ba"  # hex in task IDs such as cli-task-32ba47

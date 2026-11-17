@@ -1,0 +1,21 @@
+# Known vulnerabilities in dependencies, transitive ones included. A PR fails only on
+# advisories it adds; a daily run lists the ones on main. The check lives in
+# Not-Diamond/ai-infrastructure; see .github/actions/ci/README.md#known-vulnerabilities.
+name: osv-scanner
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  osv-scanner:
+    # A called workflow can't have more permissions than its caller.
+    permissions:
+      actions: read
+      contents: read
+      security-events: write # the called job asks for it; the SARIF upload is off
+    uses: Not-Diamond/ai-infrastructure/.github/workflows/osv-scanner.yml@main
