@@ -1,0 +1,3 @@
+# Task scripts are benchmark fixtures kept byte-for-byte, and some are Jinja
+# templates that don't parse as shell, so the ci shellcheck check skips them.
+disable=all

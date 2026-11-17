@@ -40,11 +40,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    # The built-in shellcheck check lints every tracked *.sh, and the only ones
-    # here are task scripts and vendored harbor, which must stay byte-for-byte
-    # (some are Jinja templates that don't parse as shell). It stays advisory
-    # until the action can exclude paths.
-    continue-on-error: ${{ matrix.check == 'shellcheck' }}
     strategy:
       fail-fast: false
       matrix:
