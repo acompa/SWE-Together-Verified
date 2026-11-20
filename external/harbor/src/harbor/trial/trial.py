@@ -31,6 +31,8 @@ from harbor.trial.hooks import TrialEvent, TrialHookEvent
 from harbor.utils.logger import logger
 from harbor.verifier.verifier import Verifier
 
+_VERIFIER_LIFETIME_MARGIN_SEC = 600
+
 
 class AgentSetupTimeoutError(asyncio.TimeoutError):
     pass
@@ -291,6 +293,10 @@ class Trial:
     )
     async def _verify_with_retry(self) -> None:
         try:
+            # Room for the verifier plus result download and cleanup.
+            await self._environment.ensure_lifetime(
+                self._verifier_timeout_sec + _VERIFIER_LIFETIME_MARGIN_SEC
+            )
             verifier = Verifier(
                 task=self._task,
                 trial_paths=self._trial_paths,

@@ -271,6 +271,13 @@ class BaseEnvironment(ABC):
         result = await self.exec(f"test -f {shlex.quote(path)}", timeout_sec=10)
         return result.return_code == 0
 
+    async def ensure_lifetime(self, seconds: float) -> None:
+        """Keep the environment alive for at least `seconds` more seconds.
+
+        Called before long phases such as verification. Environments without
+        a fixed lifetime need not override this.
+        """
+
     async def attach(self) -> None:
         """Attaches to the environment using os.execvp."""
         raise NotImplementedError("This environment does not support attaching.")
