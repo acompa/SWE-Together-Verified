@@ -1,0 +1,52 @@
+// Shared Biome lint rules for every Not Diamond repo. Edit this file only in
+// Not-Diamond/ai-infrastructure (.github/lint/biome.jsonc). Each repo holds an exact copy at
+// .github/lint/biome.jsonc, which its biome.json extends; the ci action's
+// lint-config check fails when the copy differs. Formatter settings stay in the
+// repo's biome.json.
+{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "root": false,
+  "linter": {
+    "domains": { "types": "recommended", "project": "recommended" },
+    "rules": {
+      "preset": "recommended",
+      "suspicious": {
+        "noExplicitAny": "error",
+        "noConsole": { "level": "error", "options": { "allow": ["error", "warn"] } },
+        "noEmptyBlockStatements": "error",
+        "noTsIgnore": "error",
+        "noImportCycles": "error",
+        "noEvolvingTypes": "error",
+        "noUnnecessaryConditions": "error"
+      },
+      "correctness": { "noUnusedImports": "error", "noUnusedVariables": "error" },
+      "style": { "useImportType": "error", "noNonNullAssertion": "error", "useThrowOnlyError": "error" },
+      "performance": { "noDelete": "off" },
+      "nursery": {
+        "noFloatingPromises": "error",
+        "noMisusedPromises": "error",
+        "useExhaustiveSwitchCases": "error"
+      }
+    }
+  },
+  // The agreed rule set covers TypeScript and JavaScript only.
+  "css": { "linter": { "enabled": false } },
+  "html": { "linter": { "enabled": false } },
+  "overrides": [
+    {
+      // Command-line tools print on purpose.
+      "includes": ["**/scripts/**", "**/cli/**"],
+      "linter": { "rules": { "suspicious": { "noConsole": "off" } } }
+    },
+    {
+      // Without type annotations, type inference reports false positives.
+      "includes": ["**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noUnnecessaryConditions": "off" },
+          "nursery": { "noFloatingPromises": "off", "noMisusedPromises": "off" }
+        }
+      }
+    }
+  ]
+}
