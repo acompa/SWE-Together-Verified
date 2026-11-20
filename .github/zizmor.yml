@@ -1,0 +1,7 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # Our own repos may track a branch such as @main.
+        "Not-Diamond/*": ref-pin
+        "*": hash-pin
