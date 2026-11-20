@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  pull_request:
+    # labeled: re-run when `allow-test-changes` is added. edited: re-run when the
+    # PR's base changes, because the checks compare with it (base-ref below).
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Each check is its own job, so the PR's checks list names the one that
+# failed and it can be re-run alone.
+jobs:
+  lockfile:
+    name: uv.lock matches pyproject.toml
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: "0.13.1"
+      - run: uv lock --check
+
+  # The checks run in Modal sandboxes: .github/ci.toml, through the ci action
+  # in Not-Diamond/ai-infrastructure.
+  check:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The action's built-ins, as `ci.py --list` prints them; .github/ci.toml
+        # adds none. Each job fails, naming the checks, when this list and ci.toml's differ.
+        # lint-config only checks that the shared lint configs are exact copies;
+        # no linter runs.
+        check:
+          - secrets
+          - workflows
+          - typos
+          - shellcheck
+          - test-tampering
+          - lint-config
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tamper guard and betterleaks compare against the base branch
+          persist-credentials: false
+      - uses: Not-Diamond/ai-infrastructure/.github/actions/ci@main
+        with:
+          check: ${{ matrix.check }}
+          check-count: ${{ strategy.job-total }}
+          base-ref: ${{ github.base_ref }}
+          modal-token-id: ${{ secrets.MODAL_TOKEN_ID }}
+          modal-token-secret: ${{ secrets.MODAL_TOKEN_SECRET }}
+
+  # The only required status check: it passes when every job above passed, so
+  # the branch rule needn't list each check. always(): a skipped required check
+  # counts as passed, so this must run, and fail, when a job it needs didn't pass.
+  ci:
+    if: always()
+    needs: [lockfile, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::A required check did not pass ($RESULTS)."; exit 1; }
+          done
