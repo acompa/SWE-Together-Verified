@@ -1,0 +1,5 @@
+# Checks for Not-Diamond/ai-infrastructure's ci action, run in Modal sandboxes
+# with no network (.github/workflows/ci.yml). The action's built-in checks
+# (secrets, workflows, typos, shellcheck, test-tampering, lint-config) are the
+# only ones: this repo runs no lint, type or test check of its own. List them with:
+#   GITHUB_WORKSPACE=$PWD uv run --script ../ai-infrastructure/.github/actions/ci/ci.py --list
