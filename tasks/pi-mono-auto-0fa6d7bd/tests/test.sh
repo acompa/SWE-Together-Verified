@@ -262,28 +262,38 @@ function closeOf(text, open, o, c) {
 }
 
 // 3) Bottom placement. At this base bash output is rendered by
-//    renderBashContent(). The timing addChild is the first one that contains
-//    or follows an "Elapsed"/"Took" string literal in that method; it must be
-//    the last addChild there, i.e. nothing is appended below the timing line.
-//    This keys on the literal, not on how the label variable is named.
+//    renderBashContent(). The last addChild in that method must be the
+//    timing line: the code from the end of the previous addChild to its
+//    closing paren must contain an "Elapsed"/"Took" literal, use a variable
+//    the method assigns from one, or call a this.<method>() whose body
+//    contains one. This keys on the label text, not on identifier names or
+//    on where the label is declared.
+const LIT = /["'`](?:Elapsed|Took)\b/;
+function methodBody(name) {
+  const m = src.match(new RegExp('\\n\\s*(?:private\\s+|protected\\s+|public\\s+)?' + name + '\\s*\\([^)]*\\)[^{;]*\\{'));
+  return m ? src.slice(m.index, closeOf(src, m.index + m[0].length - 1, '{', '}')) : null;
+}
 let idxResultRender = -1, idxTimingAdd = -1, bottomOrder = false;
-const d = src.match(/\n\s*(?:private\s+|protected\s+|public\s+)?renderBashContent\s*\([^)]*\)[^{;]*\{/);
-if (d) {
-  const bodyStart = d.index;
-  const body = src.slice(bodyStart, closeOf(src, d.index + d[0].length - 1, '{', '}'));
-  const lit = body.match(/["'`](?:Elapsed|Took)\b/);
+const body = methodBody('renderBashContent');
+if (body !== null) {
+  const bodyStart = src.indexOf(body);
   const adds = [];
   const re = /addChild\s*\(/g;
   let a;
   while ((a = re.exec(body)) !== null) {
     adds.push({ start: a.index, end: closeOf(body, a.index + a[0].length - 1, '(', ')') });
   }
-  const timing = lit ? adds.find((x) => x.end > lit.index) : undefined;
-  if (timing) {
-    idxTimingAdd = bodyStart + timing.start;
-    const before = adds.filter((x) => x.start < timing.start);
-    if (before.length) idxResultRender = bodyStart + before[before.length - 1].start;
-    bottomOrder = !adds.some((x) => x.start > timing.start);
+  const last = adds[adds.length - 1];
+  if (last) {
+    const prev = adds[adds.length - 2];
+    const seg = body.slice(prev ? prev.end : 0, last.end);
+    const ids = [...body.matchAll(/(?:const|let|var)\s+(\w+)\s*=[^;]*["'`](?:Elapsed|Took)\b/g)].map((m) => m[1]);
+    const calls = [...seg.matchAll(/this\.(\w+)\s*\(/g)].map((m) => m[1]);
+    idxTimingAdd = bodyStart + last.start;
+    if (prev) idxResultRender = bodyStart + prev.start;
+    bottomOrder = LIT.test(seg)
+      || ids.some((id) => new RegExp('\\b' + id + '\\b').test(seg))
+      || calls.some((n) => n !== 'renderBashContent' && LIT.test(methodBody(n) || ''));
   }
 } else {
   // Later layouts render results through resultRenderer(): the timing text
