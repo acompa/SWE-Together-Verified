@@ -265,12 +265,18 @@ function closeOf(text, open, o, c) {
 //    renderBashContent(). The last addChild in that method must be the
 //    timing line: the code from the end of the previous addChild to its
 //    closing paren must contain an "Elapsed"/"Took" literal, use a variable
-//    the method assigns from one, or call a this.<method>() whose body
-//    contains one. This keys on the label text, not on identifier names or
-//    on where the label is declared.
+//    the method assigns from one, or call a this.<method>() or module-level
+//    function whose body contains one. A this.<method>() called after that
+//    last addChild also counts when its own body adds a child with the label
+//    (a footer method). This keys on the label text, not on identifier names
+//    or on where the label is declared.
 const LIT = /["'`](?:Elapsed|Took)\b/;
 function methodBody(name) {
   const m = src.match(new RegExp('\\n\\s*(?:private\\s+|protected\\s+|public\\s+)?' + name + '\\s*\\([^)]*\\)[^{;]*\\{'));
+  return m ? src.slice(m.index, closeOf(src, m.index + m[0].length - 1, '{', '}')) : null;
+}
+function functionBody(name) {
+  const m = src.match(new RegExp('\\bfunction\\s+' + name + '\\s*\\([^)]*\\)[^{;]*\\{'));
   return m ? src.slice(m.index, closeOf(src, m.index + m[0].length - 1, '{', '}')) : null;
 }
 let idxResultRender = -1, idxTimingAdd = -1, bottomOrder = false;
@@ -291,9 +297,19 @@ if (body !== null) {
     const calls = [...seg.matchAll(/this\.(\w+)\s*\(/g)].map((m) => m[1]);
     idxTimingAdd = bodyStart + last.start;
     if (prev) idxResultRender = bodyStart + prev.start;
+    // A helper that only builds the label text; one that adds its own child
+    // is not the source of the last addChild's text.
+    const labelSource = (b) => b !== null && LIT.test(b) && !/addChild\s*\(/.test(b);
+    const bare = [...seg.matchAll(/(?<![\w.$])([A-Za-z_$][\w$]*)\s*\(/g)].map((m) => m[1]);
+    const footer = [...body.slice(last.end).matchAll(/this\.(\w+)\s*\(/g)].map((m) => m[1]);
     bottomOrder = LIT.test(seg)
       || ids.some((id) => new RegExp('\\b' + id + '\\b').test(seg))
-      || calls.some((n) => n !== 'renderBashContent' && LIT.test(methodBody(n) || ''));
+      || calls.some((n) => n !== 'renderBashContent' && labelSource(methodBody(n)))
+      || bare.some((n) => labelSource(functionBody(n)))
+      || footer.some((n) => {
+        const b = n !== 'renderBashContent' ? methodBody(n) : null;
+        return b !== null && /addChild\s*\(/.test(b) && LIT.test(b);
+      });
   }
 } else {
   // Later layouts render results through resultRenderer(): the timing text
