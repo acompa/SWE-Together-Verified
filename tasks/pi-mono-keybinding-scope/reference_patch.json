@@ -29,22 +29,8 @@
   "_repo_url": "https://github.com/badlogic/pi-mono",
   "_task_name": "pi-mono-keybinding-scope",
   "_n_mutating_ops": 21,
-  "_fidelity_verified": true,
-  "_fidelity_verified_date": "2026-05-14",
-  "_verification_note": "Three warnings all of subtype 'edit input has no old/new text (export likely stripped content)' — known tool_replay export artifact, NOT real lossiness. The patch adds a single new file keybind-conflict-scope-test.ts (17 additions, 0 deletions); 21 mutating ops on one new file is normal for iterative authoring. Base 8a8e2a8 resolves on earendil-works/pi (2026-03-18).",
   "_canonical_source_path": "data-pipeline/artifacts_pi-mono/canonical_patches/51c52e91-3cd7-4ceb-be21-dadef3b26378.json",
   "_sync_note": "Rebuilt in this repo for MLE-85 (oracle audit 2026-11-12, group D); see _rebuild. This file, not the data-pipeline canonical source, is now authoritative for this task.",
-  "_review": {
-    "status": "FLAGGED",
-    "reviewer": "subagent-batch-ah",
-    "date": "2026-05-14",
-    "note": "Directional canonical: only a 17-line scratch test file (keybind-conflict-scope-test.ts at repo root). Session has 0 Edit ops in real keybind sources. Honest tag but weak reference.",
-    "checks_passed": [
-      "schema_intact",
-      "diff_coherent",
-      "fidelity_honest"
-    ]
-  },
   "_rebuild": {
     "date": "2026-11-13",
     "issue": "MLE-85",
@@ -52,7 +38,21 @@
     "source": "badlogic/pi-mono PR #2403 head 3388498a (closed unmerged), 6 files; coding-agent CHANGELOG hunk re-anchored onto base 8a8e2a80",
     "replaced": {
       "_reconstruction": "tool_replay",
-      "_fidelity": "directional"
+      "_fidelity": "directional",
+      "_fidelity_verified": true,
+      "_fidelity_verified_date": "2026-05-14",
+      "_verification_note": "Three warnings all of subtype 'edit input has no old/new text (export likely stripped content)' — known tool_replay export artifact, NOT real lossiness. The patch adds a single new file keybind-conflict-scope-test.ts (17 additions, 0 deletions); 21 mutating ops on one new file is normal for iterative authoring. Base 8a8e2a8 resolves on earendil-works/pi (2026-03-18).",
+      "_review": {
+        "status": "FLAGGED",
+        "reviewer": "subagent-batch-ah",
+        "date": "2026-05-14",
+        "note": "Directional canonical: only a 17-line scratch test file (keybind-conflict-scope-test.ts at repo root). Session has 0 Edit ops in real keybind sources. Honest tag but weak reference.",
+        "checks_passed": [
+          "schema_intact",
+          "diff_coherent",
+          "fidelity_honest"
+        ]
+      }
     },
     "note": "Old patch was only the session's 17-line scratch test extension (hashline edits were unparseable). Now the session's PR: 5 files byte-identical to 3388498a; the coding-agent CHANGELOG entry is the same line placed under [Unreleased] at base, since the PR was rebased onto later upstream changelog entries."
   }

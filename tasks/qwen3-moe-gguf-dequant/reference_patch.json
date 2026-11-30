@@ -26,26 +26,8 @@
   "_curation_source": "gh api repos/woct0rdho/transformers-qwen3-moe-fused/compare/1c516971...ce01b767 -- the cumulative upstream diff for the 5 IQ-dequant additions (commits fc53f7d, f1a9a6f, 188d1b2, 9424b7f, ce01b76) all dated 2026-01-10, matching session scope. Session 2026-01-12 sequentially re-implemented these same functions.",
   "_curation_notes": "Extractor picked a BASE_COMMIT not on origin; Dockerfile pins git-checkout to 1c5169714752... (IQ3_XXS already merged). Session 0908a276 covers user U1-U9 sequentially assigning fix-IQ3_XXS + 5 new IQ types. End-state matches upstream commit ce01b767 (last of the 5 additions; the post-session IQ3_XXS view-fix commit 4e7794f61580 is excluded — session's IQ3_XXS fix was via `.clone()` which is the state at ce01b767).",
   "_curation_verified_against_test_sh": true,
-  "_fidelity_verified": true,
-  "_fidelity_verified_date": "2026-05-15",
-  "_verification_note": "test.sh F2P gates assert behavioral correctness of dequantize_blocks_IQ3_XXS/IQ3_S/IQ1_S/IQ2_S/IQ2_XXS/IQ1_M against libggml CPU reference. Patch implements all 6 functions per upstream commits; gates pass.",
   "_canonical_source_path": "data-pipeline/artifacts_hand_curated/canonical_patches/0908a276-c7d2-40c7-8b93-ea77595895da.json",
   "_sync_note": "Rebuilt in this repo for MLE-85 (oracle audit 2026-11-12, group D); see _rebuild. This file, not the data-pipeline canonical source, is now authoritative for this task.",
-  "_triple_check_round2": {
-    "status": "AGREE",
-    "reviewer": "round2-batch-ah",
-    "date": "2026-05-15",
-    "found_issues": [],
-    "note": "Patch content coherent: 2 diff headers match; +231/-7 counts exact; IQ-quantization additions composed from upstream commits fc53f7d..ce01b76. fidelity_verified=true via test.sh F2P behavioral gates. Metadata cleaned 2026-05-16.",
-    "resolved_date": "2026-05-16"
-  },
-  "_review": {
-    "status": "APPROVED",
-    "reviewer": "post-promote-backfill",
-    "date": "2026-05-15",
-    "note": "Promoted from stub via hand_curate (cumulative commits 1c516971..ce01b767). Round-2 r2-ah AGREE on content; files_changed reformatted to name-status schema.",
-    "supersedes_pre_promote": true
-  },
   "_instruction_verbatim_enforced": true,
   "_instruction_pii_redacted": true,
   "_rebuild": {
@@ -55,7 +37,25 @@
     "source": "existing reference (woct0rdho/transformers-qwen3-moe-fused 1c516971..ce01b767) plus dequantize_blocks_IQ3_XXS as of upstream 4e7794f61580",
     "replaced": {
       "_reconstruction": "upstream_commit_compare",
-      "_fidelity": "high"
+      "_fidelity": "high",
+      "_fidelity_verified": true,
+      "_fidelity_verified_date": "2026-05-15",
+      "_verification_note": "test.sh F2P gates assert behavioral correctness of dequantize_blocks_IQ3_XXS/IQ3_S/IQ1_S/IQ2_S/IQ2_XXS/IQ1_M against libggml CPU reference. Patch implements all 6 functions per upstream commits; gates pass.",
+      "_triple_check_round2": {
+        "status": "AGREE",
+        "reviewer": "round2-batch-ah",
+        "date": "2026-05-15",
+        "found_issues": [],
+        "note": "Patch content coherent: 2 diff headers match; +231/-7 counts exact; IQ-quantization additions composed from upstream commits fc53f7d..ce01b76. fidelity_verified=true via test.sh F2P behavioral gates. Metadata cleaned 2026-05-16.",
+        "resolved_date": "2026-05-16"
+      },
+      "_review": {
+        "status": "APPROVED",
+        "reviewer": "post-promote-backfill",
+        "date": "2026-05-15",
+        "note": "Promoted from stub via hand_curate (cumulative commits 1c516971..ce01b767). Round-2 r2-ah AGREE on content; files_changed reformatted to name-status schema.",
+        "supersedes_pre_promote": true
+      }
     },
     "note": "dequantize_blocks_IQ3_XXS (the instruction's headline ask, previously untouched) is replaced by upstream 4e7794f's version: 4-way split, byte-wise int32 assembly of scales instead of an unaligned view, and direct tensor indexing instead of F.embedding. 4e7794f's unrelated float32-intermediate wrapper change is not included."
   }

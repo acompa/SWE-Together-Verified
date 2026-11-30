@@ -33,40 +33,8 @@
   "_repo_url": "https://github.com/obsessiondb/rudel",
   "_task_name": "rudel-task-8e0bd6",
   "_n_mutating_ops": 56,
-  "_fidelity_verified": true,
-  "_fidelity_verified_date": "2026-05-14",
-  "_verification_note": "Cross-validated against upstream commit 9f5a1633e80abb372099f4a51b0e6742850396e6 (obsessiondb/rudel). 12/14 upstream files present; only apps/web/package.json (dependency add) and bun.lock (generated lockfile) are missing — both regenerable and not part of the behavioral fix. All warnings cluster on apps/web/src/components/analytics/ChartCard.tsx and DeveloperDetailPage.tsx, which are present in the patch — classic edit_anchor_mismatch from Prettier/formatter passes.",
   "_canonical_source_path": "data-pipeline/artifacts_unknown/canonical_patches/8e0bd61c-0332-4bb5-b76c-7a342db7d775.json",
   "_sync_note": "Rebuilt in this repo for MLE-85 (oracle audit 2026-11-12, group D); see _rebuild. This file, not the data-pipeline canonical source, is now authoritative for this task.",
-  "_review": {
-    "status": "APPROVED",
-    "reviewer": "subagent-batch-ai",
-    "date": "2026-05-14",
-    "note": "Coherent 12-file diff; upstream-cross-validated (9f5a163); test gates align (ChartCard, screenshot.ts, Toaster, pkg deps); directional fidelity acknowledged.",
-    "checks_passed": [
-      "schema_ok",
-      "diff_coherent",
-      "no_phantom_files",
-      "test_alignment_ok",
-      "fidelity_honest",
-      "upstream_verified"
-    ]
-  },
-  "_triple_check": {
-    "status": "AGREE",
-    "reviewer": "triple-check-set2",
-    "date": "2026-05-15",
-    "check_performed": "Cross-validated against upstream commit 9f5a1633",
-    "evidence": "gh api repos/obsessiondb/rudel/commits/9f5a1633 returns 14 files. Canonical has 12 — exactly missing apps/web/package.json + bun.lock (dep/lockfile). 10 anchor warnings on ChartCard.tsx + DeveloperDetailPage.tsx (both in canonical).",
-    "note": "Reviewer claim verified exactly: 12/14 upstream files present; missing are regenerable dep manifests. Warnings cluster on present files = formatter passes."
-  },
-  "_triple_check_round2": {
-    "status": "AGREE",
-    "reviewer": "round2-batch-ah",
-    "date": "2026-05-15",
-    "found_issues": [],
-    "note": "Real canonical via upstream-cross-validated (9f5a163), directional fidelity honestly labeled. 12 diff headers match files_changed_count=12; +322/-125 counts exact. 10 edit_anchor_mismatches concentrated on ChartCard.tsx (new file with later Edits — typical pattern). A/M markers correct (2 A for new files, rest M). Round1 APPROVED+triple_check confirmed."
-  },
   "_instruction_verbatim_enforced": true,
   "_instruction_pii_redacted": true,
   "_rebuild": {
@@ -76,7 +44,39 @@
     "source": "existing tool_replay reference (12 files, byte-identical) + apps/web/package.json hunk from obsessiondb/rudel 9f5a1633",
     "replaced": {
       "_reconstruction": "tool_replay",
-      "_fidelity": "directional"
+      "_fidelity": "directional",
+      "_fidelity_verified": true,
+      "_fidelity_verified_date": "2026-05-14",
+      "_verification_note": "Cross-validated against upstream commit 9f5a1633e80abb372099f4a51b0e6742850396e6 (obsessiondb/rudel). 12/14 upstream files present; only apps/web/package.json (dependency add) and bun.lock (generated lockfile) are missing — both regenerable and not part of the behavioral fix. All warnings cluster on apps/web/src/components/analytics/ChartCard.tsx and DeveloperDetailPage.tsx, which are present in the patch — classic edit_anchor_mismatch from Prettier/formatter passes.",
+      "_review": {
+        "status": "APPROVED",
+        "reviewer": "subagent-batch-ai",
+        "date": "2026-05-14",
+        "note": "Coherent 12-file diff; upstream-cross-validated (9f5a163); test gates align (ChartCard, screenshot.ts, Toaster, pkg deps); directional fidelity acknowledged.",
+        "checks_passed": [
+          "schema_ok",
+          "diff_coherent",
+          "no_phantom_files",
+          "test_alignment_ok",
+          "fidelity_honest",
+          "upstream_verified"
+        ]
+      },
+      "_triple_check": {
+        "status": "AGREE",
+        "reviewer": "triple-check-set2",
+        "date": "2026-05-15",
+        "check_performed": "Cross-validated against upstream commit 9f5a1633",
+        "evidence": "gh api repos/obsessiondb/rudel/commits/9f5a1633 returns 14 files. Canonical has 12 — exactly missing apps/web/package.json + bun.lock (dep/lockfile). 10 anchor warnings on ChartCard.tsx + DeveloperDetailPage.tsx (both in canonical).",
+        "note": "Reviewer claim verified exactly: 12/14 upstream files present; missing are regenerable dep manifests. Warnings cluster on present files = formatter passes."
+      },
+      "_triple_check_round2": {
+        "status": "AGREE",
+        "reviewer": "round2-batch-ah",
+        "date": "2026-05-15",
+        "found_issues": [],
+        "note": "Real canonical via upstream-cross-validated (9f5a163), directional fidelity honestly labeled. 12 diff headers match files_changed_count=12; +322/-125 counts exact. 10 edit_anchor_mismatches concentrated on ChartCard.tsx (new file with later Edits — typical pattern). A/M markers correct (2 A for new files, rest M). Round1 APPROVED+triple_check confirmed."
+      }
     },
     "note": "Added the apps/web/package.json dependency hunk (html-to-image ^1.11.13, sonner ^2.0.7) from the session's upstream commit; tool_replay had lost the session's 'bun add'. bun.lock omitted: the grader never installs, builds or reads it."
   }
