@@ -240,70 +240,67 @@ fi
 # verify the format uses .toFixed(1) and labels Elapsed/Took.
 # ============================================================
 echo "=== F2P 5 (0.16): timing rendered AT BOTTOM with .toFixed(1) format ==="
-node -e "
+TOOL_EXEC="$TOOL_EXEC" node - <<'JS' 2>/dev/null
 const fs = require('fs');
-const src = fs.readFileSync('$TOOL_EXEC','utf8');
+const src = fs.readFileSync(process.env.TOOL_EXEC, 'utf8');
 
 // 1) Format: must use toFixed(1) for one decimal precision.
 const hasOneDecimal = /toFixed\s*\(\s*1\s*\)/.test(src);
 
-// 2) Timing labels with surrounding context indicating muted/footer style.
-const hasElapsed = /[\"\`']Elapsed[\"\`' ]/.test(src);
-const hasTook    = /[\"\`']Took[\"\`' ]/.test(src);
+// 2) Timing labels.
+const hasElapsed = /["`']Elapsed["`' ]/.test(src);
+const hasTook    = /["`']Took["`' ]/.test(src);
 
-// 3) Bottom placement heuristic: find the LAST addChild( ... ) call inside
-//    the bash rendering path that adds the timing Text.
-//    We do this by checking that an addChild emitting Elapsed/Took text
-//    exists, and that it is positioned after some marker indicating the
-//    output content has already been added (e.g. result/content added,
-//    truncation/warning handling, or after the resultRenderer call).
-const lower = src;
-// Find indices of key markers
-const idxResultRender = (() => {
-  const m = lower.match(/resultRenderer\s*\(/);
-  if (m) return m.index;
-  // At this base there is no resultRenderer(): bash output is rendered by
-  // renderBashContent(). Use the last output addChild( in that method (one
-  // that is not the timing line itself) as the marker.
-  const d = lower.match(/\n\s*(?:private\s+|protected\s+|public\s+)?renderBashContent\s*\([^)]*\)[^{;]*\{/);
-  if (!d) return -1;
-  let i = d.index + d[0].length, depth = 1;
-  while (i < lower.length && depth > 0) {
-    const c = lower[i];
-    if (c === '{') depth++; else if (c === '}') depth--;
+// Index just past the bracket that closes the one opened at src[open].
+function closeOf(text, open, o, c) {
+  let i = open + 1, depth = 1;
+  while (i < text.length && depth > 0) {
+    if (text[i] === o) depth++; else if (text[i] === c) depth--;
     i++;
   }
-  const body = lower.slice(d.index, i);
-  let last = -1;
+  return i;
+}
+
+// 3) Bottom placement. At this base bash output is rendered by
+//    renderBashContent(). The timing addChild is the first one that contains
+//    or follows an "Elapsed"/"Took" string literal in that method; it must be
+//    the last addChild there, i.e. nothing is appended below the timing line.
+//    This keys on the literal, not on how the label variable is named.
+let idxResultRender = -1, idxTimingAdd = -1, bottomOrder = false;
+const d = src.match(/\n\s*(?:private\s+|protected\s+|public\s+)?renderBashContent\s*\([^)]*\)[^{;]*\{/);
+if (d) {
+  const bodyStart = d.index;
+  const body = src.slice(bodyStart, closeOf(src, d.index + d[0].length - 1, '{', '}'));
+  const lit = body.match(/["'`](?:Elapsed|Took)\b/);
+  const adds = [];
   const re = /addChild\s*\(/g;
   let a;
   while ((a = re.exec(body)) !== null) {
-    const end = body.indexOf(';', a.index);
-    const stmt = body.slice(a.index, end === -1 ? body.length : end);
-    if (!/Elapsed|Took|label|[Dd]uration/.test(stmt)) last = d.index + a.index;
+    adds.push({ start: a.index, end: closeOf(body, a.index + a[0].length - 1, '(', ')') });
   }
-  return last;
-})();
-const idxTimingAdd = (() => {
-  // a Text(...) construction containing Elapsed or Took followed somewhere by addChild
-  // We search for the construction site of the timing text.
-  const m = lower.match(/[\`\"'][^\`\"']*\\\$\{[^}]*(?:Elapsed|Took|label)[^}]*\}[^\`\"']*[\`\"']/);
-  if (m) return m.index;
-  // Fallback: find first occurrence of the literal 'Elapsed' string
-  const m2 = lower.match(/Elapsed/);
-  return m2 ? m2.index : -1;
-})();
-
-// The timing text must appear AFTER the resultRenderer/output handling
-// (i.e. its index in the source is greater).
-const bottomOrder = (idxResultRender !== -1 && idxTimingAdd !== -1 && idxTimingAdd > idxResultRender);
+  const timing = lit ? adds.find((x) => x.end > lit.index) : undefined;
+  if (timing) {
+    idxTimingAdd = bodyStart + timing.start;
+    const before = adds.filter((x) => x.start < timing.start);
+    if (before.length) idxResultRender = bodyStart + before[before.length - 1].start;
+    bottomOrder = !adds.some((x) => x.start > timing.start);
+  }
+} else {
+  // Later layouts render results through resultRenderer(): the timing text
+  // must come after that call.
+  const r = src.match(/resultRenderer\s*\(/);
+  const t = src.match(/["`'](?:Elapsed|Took)\b/);
+  idxResultRender = r ? r.index : -1;
+  idxTimingAdd = t ? t.index : -1;
+  bottomOrder = idxResultRender !== -1 && idxTimingAdd > idxResultRender;
+}
 
 const ok = hasOneDecimal && hasElapsed && hasTook && bottomOrder;
 if (!ok) {
   console.error(JSON.stringify({ hasOneDecimal, hasElapsed, hasTook, idxResultRender, idxTimingAdd, bottomOrder }));
 }
 process.exit(ok ? 0 : 1);
-" 2>/dev/null
+JS
 F2P5=$?
 if [ $F2P5 -eq 0 ]; then
   add_reward 0.16
