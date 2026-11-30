@@ -331,9 +331,9 @@ emit_gate() {
 # P2P upstream gate 1: full package-manager tests pass
 echo ""
 echo "=== Upstream P2P: existing package-manager tests pass ==="
-# Reuse F2P_U2_OUTPUT from test count gate (same command)
-if echo "$F2P_U2_OUTPUT" | grep -qE "Tests +[0-9]+ passed"; then
-    if echo "$F2P_U2_OUTPUT" | grep -qE "Tests.*[0-9]+ failed"; then
+# Reuse P2P_OUTPUT from the P2P gate at the top (same command)
+if echo "$P2P_OUTPUT" | grep -qE "Tests +[0-9]+ passed"; then
+    if echo "$P2P_OUTPUT" | grep -qE "Tests.*[0-9]+ failed"; then
         echo "FAIL: upstream P2P existing tests have failures"
         emit_gate "p2p_upstream_vitest_pm_pass" "false" "some tests failed"
     else
@@ -385,14 +385,10 @@ fi
 # Apply upstream reward tail
 python3 - <<'PYEOF'
 import json, os, sys
-# MLE-84: the two upstream test-existence/count gates were dropped and the
-# four behavioural gates renormalised from 0.15 to 0.25 each.
-WEIGHTS = {
-    "f2p_install_local_nothrow": 0.25,
-    "f2p_remove_local_nothrow": 0.25,
-    "f2p_install_local_completes": 0.25,
-    "f2p_remove_local_completes": 0.25
-}
+# MLE-84: the two upstream test-existence/count gates were dropped. The four
+# behavioural gates (0.25 each) are scored in bash above, so the legacy reward
+# is the whole score; an empty map keeps it (reward = existing).
+WEIGHTS = {}
 P2P_REGRESSION = ["p2p_existing_tests_pass", "p2p_upstream_vitest_pm_pass", "p2p_upstream_tsgo_noEmit", "p2p_upstream_biome_pm"]
 verdicts = {}
 try:
