@@ -147,6 +147,11 @@ class E2BEnvironment(BaseEnvironment):
         )
         self._sandbox_deadline = time.monotonic() + _SANDBOX_LIFETIME_SEC
 
+    @retry(
+        stop=stop_after_attempt(2),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        reraise=True,
+    )
     async def ensure_lifetime(self, seconds: float) -> None:
         # Tasks with a long verifier (e.g. 7200 s) can outlive the creation
         # lifetime; extend it, never shorten it.
