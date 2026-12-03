@@ -1,0 +1,2 @@
+# Vendored code, kept as upstream ships it, so the ci shellcheck check skips it.
+disable=all

@@ -1,0 +1,12 @@
+# Read by the `secrets` check (betterleaks, run from the repo root by
+# Not-Diamond/ai-infrastructure's ci action). Keeps every default rule.
+[extend]
+useDefault = true
+
+# Benchmark data, not credentials: this task's reference solution is the
+# upstream dataclaw test suite, whose test_secrets.py feeds well-known fake
+# values (the AWS docs example key, the jwt.io sample token, a dummy
+# "sk-ant-api03-abc..." key, a placeholder RSA header) through the redactor.
+[[allowlists]]
+description = "dataclaw-test-coverage-fix reference: fake secrets in the upstream test fixtures"
+paths = ['''^tasks/dataclaw-test-coverage-fix/reference_patch\.json$''']
