@@ -34,6 +34,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -79,20 +80,22 @@ logging.basicConfig(
 )
 log = logging.getLogger("run_eval")
 
-# Load .env
-_env_path = REPO_ROOT / ".env"
-if _env_path.exists():
-    for line in _env_path.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, _, v = line.partition("=")
-            os.environ.setdefault(k.strip(), v.strip())
+# Load .env (keys + SWT_SANDBOX); process env wins.
+from sandbox_config import load_dotenv, stage1_sandbox  # noqa: E402
+
+load_dotenv(REPO_ROOT / ".env")
+
+import egress_policy  # noqa: E402
+import llm_config  # noqa: E402
+import opencode_dist  # noqa: E402
+from llm_config import BACKENDS, backends_for, pinned_route_model, resolve_seat_model, seat_backend, to_litellm_model, to_opencode_model  # noqa: E402
 
 
 AGENT_IMPORT_PATH = "user_agent.agents.user_enabled_claude_code:UserEnabledClaudeCode"
 CODEX_AGENT_IMPORT_PATH = "user_agent.agents.user_enabled_codex:UserEnabledCodex"
 MINI_SWE_AGENT_IMPORT_PATH = "user_agent.agents.user_enabled_mini_swe_agent:UserEnabledMiniSweAgent"
 OPENCODE_IMPORT_PATH = "user_agent.agents.user_enabled_opencode:UserEnabledOpenCode"
+ENROOT_ENV_IMPORT_PATH = "enroot_backend.environment:EnrootEnvironment"
 
 # Env vars the codex wrapper inspects on the host — forwarded into the trial's
 # agent_env so the in-sandbox wrapper sees them (CODEX_USE_HOST_AUTH triggers
@@ -128,33 +131,37 @@ def get_all_tasks() -> list[str]:
     return runnable
 
 
-def is_task_completed(task_name: str, trials_dir: Path) -> bool:
-    """Check if a task has a successful trial.
+FAILED_ARCHIVE_DIR = "_failed"
 
-    A trial counts as completed only if (a) Harbor recorded a verifier
-    result AND (b) the infra sentinel says the agent actually ran. Trials
-    that scored 0.0 because the provider returned 402/429/HTML inside the
-    sandbox are excluded, so ``--skip-existing`` reruns them instead of
-    silently inheriting the bad data point.
+
+def _classify_trial_dirs(task_name: str, trials_dir: Path) -> tuple[bool, list[Path]]:
+    """Return ``(has_completed_trial, incomplete_dirs)`` for ``task_name``.
+
+    A trial counts as completed only if (a) Harbor recorded a verifier result
+    AND (b) the infra sentinel says the agent actually ran. Everything else
+    (setup failure, no result, infra_failed) is *incomplete* and is what
+    ``--skip-existing`` re-runs.
     """
     if not trials_dir.exists():
-        return False
+        return False, []
     # Harbor truncates trial dir names to 32 chars of task name; match on
     # the truncated prefix or long-named tasks (4 in lite70) are NEVER
     # seen as complete and get re-run on every --skip-existing relaunch.
     dir_prefix = task_name[:32] + "__"
+    completed = False
+    incomplete: list[Path] = []
     for d in trials_dir.iterdir():
         if not (d.is_dir() and d.name.startswith(dir_prefix)):
             continue
         result_path = d / "result.json"
-        if not result_path.exists():
-            continue
         try:
             result = json.loads(result_path.read_text())
-        except (json.JSONDecodeError, OSError):
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            incomplete.append(d)
             continue
         vr = result.get("verifier_result")
         if not (vr and vr.get("rewards")):
+            incomplete.append(d)
             continue
         verdict = classify_or_load(d)
         if verdict.status == "infra_failed":
@@ -162,9 +169,48 @@ def is_task_completed(task_name: str, trials_dir: Path) -> bool:
                 "Re-running %s: trial %s flagged infra_failed (%s)",
                 task_name, d.name, verdict.reason,
             )
+            incomplete.append(d)
             continue
-        return True
-    return False
+        completed = True
+    return completed, incomplete
+
+
+def is_leaderboard_root(trials_dir: Path) -> bool:
+    """True for the canonical leaderboard trial roots (``trials/canonical_*``)."""
+    return any(part.startswith("canonical") for part in Path(trials_dir).resolve().parts)
+
+
+def is_task_completed(task_name: str, trials_dir: Path) -> bool:
+    """True when ``task_name`` already has a trial that counts (see
+    :func:`_classify_trial_dirs`). Trials that scored 0.0 because the provider
+    returned 402/429/HTML inside the sandbox, or that never reached the agent,
+    do not count — ``--skip-existing`` reruns them instead of silently
+    inheriting the bad data point."""
+    return _classify_trial_dirs(task_name, trials_dir)[0]
+
+
+def archive_incomplete_trials(task_names: list[str], trials_dir: Path) -> int:
+    """Move failed / incomplete trial dirs of the tasks about to be re-run into
+    ``<trials_dir>/_failed/`` so the re-run's dir is the only one the judge and
+    aggregator see for that task.
+
+    Without this, ``--skip-existing`` re-runs a setup-failed task but leaves the
+    failed dir in place; ``eval/run_eval.py`` then counts it as an extra
+    0.0-scored replicate. The archive keeps the failed artefacts for audit and
+    is ignored by every consumer (no ``__`` in the dir name).
+    """
+    archive = trials_dir / FAILED_ARCHIVE_DIR
+    moved = 0
+    for task in task_names:
+        for d in _classify_trial_dirs(task, trials_dir)[1]:
+            archive.mkdir(exist_ok=True)
+            dest = archive / d.name
+            if dest.exists():
+                dest = archive / f"{d.name}.{int(time.time())}"
+            shutil.move(str(d), str(dest))
+            log.info("Archived incomplete trial %s → %s", d.name, dest.relative_to(trials_dir))
+            moved += 1
+    return moved
 
 
 def build_agent_env(model_arg: str, action_model: str, action_key: str) -> dict[str, str]:
@@ -358,6 +404,21 @@ def build_agent_env(model_arg: str, action_model: str, action_key: str) -> dict[
         env["DEEPSEEK_API_KEY"] = action_key
         return env
 
+    if provider == "bedrock":
+        # AWS credentials are minted by runner.resolve_model (bedrock_creds) and
+        # forwarded from os.environ in build_trial_config; opencode's Bedrock
+        # provider only needs the region here. No ANTHROPIC_API_KEY: there is
+        # no key, and the fallthrough below would export an empty one.
+        env["AWS_REGION"] = llm_config.aws_region()
+        env["AWS_DEFAULT_REGION"] = env["AWS_REGION"]
+        return env
+
+    if provider == "vllm":
+        # Self-hosted server reached through the relay's /vllm/ route: the
+        # sandbox holds only the placeholder; the proxy injects SWT_VLLM_API_KEY.
+        env["VLLM_API_KEY"] = action_key or egress_policy.LLM_ROUTE_PLACEHOLDER
+        return env
+
     # Unknown provider — pass key directly
     env["ANTHROPIC_API_KEY"] = action_key
     return env
@@ -378,6 +439,9 @@ def build_trial_config(
     force_build: bool = False,
     agent_type: str = "claude-code",
     reasoning_effort: str | None = None,
+    enroot_kwargs: dict[str, str] | None = None,
+    user_temperature: float | None = 0.5,
+    opencode_version: str | None = None,
 ) -> TrialConfig:
     """Build a TrialConfig with per-task user sim kwargs."""
     # Load per-task data
@@ -416,7 +480,7 @@ def build_trial_config(
 
     user_sim_kwargs = {
         "user_model_name": user_model,
-        "user_api_key": user_key,
+        "user_api_key": user_key or None,
         "user_api_base": user_api_base,
         "original_user_messages": user_messages,
         "session_analysis": session_analysis_with_guidance,
@@ -432,6 +496,11 @@ def build_trial_config(
         # before any API call is made.
         "version": "2.1.108",
     }
+    # Only forwarded when it differs from the wrappers' own default, so trial
+    # configs of existing cohorts are unchanged. None = omit temperature (some
+    # models, e.g. GPT-5.6, reject the field outright).
+    if user_temperature != 0.5:
+        user_sim_kwargs["user_temperature"] = user_temperature
 
     # Model name sent to Harbor.self.model_name governs BOTH the ANTHROPIC_MODEL
     # env var AND all the ANTHROPIC_DEFAULT_*_MODEL aliases Harbor sets when
@@ -507,10 +576,17 @@ def build_trial_config(
         # vendor keys (Harbor's OpenCode.create_run_agent_commands picks
         # the right one based on the `provider/...` prefix in model_name).
         import_path = OPENCODE_IMPORT_PATH
-        harbor_model = action_model  # provider/model string passed as-is
+        # provider/model string passed as-is, except that opencode names the
+        # Bedrock provider `amazon-bedrock` (bedrock/X → amazon-bedrock/X).
+        harbor_model = to_opencode_model(action_model)
         user_sim_kwargs.pop("version", None)
         if reasoning_effort:
             user_sim_kwargs["reasoning_effort"] = reasoning_effort
+        # Harness version is part of the run's identity: record it in the trial
+        # config so a cohort can pin a different opencode release (the wrapper's
+        # own default stays the benchmark's canonical pin).
+        if opencode_version:
+            user_sim_kwargs["opencode_version"] = opencode_version
         opencode_env = {
             k: v for k, v in agent_env.items()
             if not k.startswith("ANTHROPIC_") and not k.startswith("CLAUDE_CODE_")
@@ -522,7 +598,10 @@ def build_trial_config(
                     "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
                     "GOOGLE_GENERATIVE_AI_API_KEY", "GROQ_API_KEY",
                     "MISTRAL_API_KEY", "XAI_API_KEY", "GITHUB_TOKEN",
-                    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION",
+                    # STS credentials are a key/secret/session-token triple;
+                    # the wrapper re-overlays fresh values on every turn.
+                    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+                    "AWS_REGION", "AWS_DEFAULT_REGION",
                     # OAuth proxy path (same as mini-swe-agent): wrapper
                     # launches a localhost ChatGPT-OAuth proxy in the
                     # sandbox; OpenCode's openai provider routes via
@@ -531,6 +610,26 @@ def build_trial_config(
                     "CODEX_HOST_AUTH_JSON"):
             if v := os.environ.get(var):
                 opencode_env[var] = v
+        # The self-hosted key (if any) is only ever the relay placeholder in the
+        # sandbox; build_agent_env sets it and SWT_VLLM_API_KEY stays host-side.
+        if os.environ.get("SWT_EGRESS_ENFORCED") == "1":
+            # Under egress enforcement the OpenRouter key stays on the host: the
+            # wrapper points opencode's openrouter provider at the relay's
+            # `/openrouter/` reverse route and the egress proxy injects the real
+            # `Authorization` header. The placeholder keeps opencode's provider
+            # detection happy. GITHUB_TOKEN is a leak vector with no legitimate
+            # use in the sandbox; the other keys are for providers that are
+            # routed via CONNECT and still need their credential in the sandbox.
+            opencode_env.pop("GITHUB_TOKEN", None)
+            if action_model.startswith("openrouter/") and "OPENROUTER_API_KEY" in opencode_env:
+                opencode_env["OPENROUTER_API_KEY"] = egress_policy.OPENROUTER_PLACEHOLDER
+            if action_model.startswith("vllm/"):
+                # A self-hosted run has no route for any vendor API; keys for them
+                # would be inert at best and a leak at worst.
+                for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY",
+                            "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "XAI_API_KEY", "DEEPSEEK_API_KEY"):
+                    opencode_env.pop(var, None)
+                opencode_env["VLLM_API_KEY"] = egress_policy.LLM_ROUTE_PLACEHOLDER
         agent_env_final = opencode_env
     else:
         import_path = AGENT_IMPORT_PATH
@@ -557,7 +656,12 @@ def build_trial_config(
     )
 
     env_config = EnvironmentConfig(delete=True, force_build=force_build)
-    if env_type:
+    if env_type == "enroot":
+        # Not in Harbor's factory map; loaded by import path from src/. kwargs are
+        # forwarded verbatim to EnrootEnvironment.__init__.
+        env_config.import_path = ENROOT_ENV_IMPORT_PATH
+        env_config.kwargs = dict(enroot_kwargs or {})
+    elif env_type:
         env_config.type = EnvironmentType(env_type)
 
     return TrialConfig(
@@ -711,20 +815,41 @@ async def main():
         description="In-process batch eval using Harbor's LocalOrchestrator",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--model", required=True, help="Action agent model (e.g., anthropic/claude-opus-4-6)")
-    # Default to direct Gemini (matches config.yaml + runner.py + the v0.4.4
-    # DS-Flash / DS-Pro production manifests). The OpenRouter route works too,
-    # pass --user-model openrouter/google/gemini-3.1-pro-preview if needed,
-    # but the default OR token has been flaky (401 "User not found").
-    parser.add_argument("--user-model", default="gemini/gemini-3.1-pro-preview", help="User sim model")
+    parser.add_argument("--model", required=True,
+                        help="Action agent model: a registry name (gpt-5.6-sol, claude-opus-4.6) resolved "
+                             "on --agent-backend, or a fully-qualified provider/model string "
+                             "(anthropic/claude-opus-4-6, openrouter/meta/muse-spark-1.3, "
+                             "bedrock/global.openai.gpt-5.6-sol)")
+    parser.add_argument("--agent-backend", default=None, choices=list(BACKENDS),
+                        help="Where a registry-named agent model is served. Default: "
+                             "$SWT_AGENT_BACKEND > $SWT_LLM_BACKEND > native. Ignored when --model "
+                             "already carries a provider prefix. See docs/llm_backends.md.")
+    # Protocol default since 2026-10-13: Claude Sonnet 5.5 on Bedrock (earlier
+    # cohorts: gemini-3.1-pro-preview; the manifest records which one ran). A
+    # Bedrock sim needs no API key — credentials come from bedrock_creds.
+    parser.add_argument("--user-model", default="bedrock/global.anthropic.claude-sonnet-5-5",
+                        help="User sim model (registry name or provider/model string)")
+    parser.add_argument("--user-sim-backend", default=None, choices=list(backends_for("user_sim")),
+                        help="Backend for a registry-named --user-model. Default: "
+                             "$SWT_USER_SIM_BACKEND > $SWT_LLM_BACKEND > native.")
     parser.add_argument("--tag", required=True, help="Short tag for this run")
     parser.add_argument("--workers", type=int, default=20, help="Max concurrent trials (default: 20)")
-    parser.add_argument("--env-type", default=None, help="Environment: docker, e2b, etc.")
+    parser.add_argument("--env-type", default=None, choices=["docker", "e2b", "enroot"],
+                        help="Sandbox for trials. Default: $SWT_SANDBOX from .env, else e2b. "
+                             "'enroot' runs each trial in an enroot container on a Slurm compute "
+                             "node (see scripts/slurm/launch.py and docs/sandboxes.md).")
     parser.add_argument("--agent-type", default="claude-code",
                         choices=["claude-code", "codex", "mini-swe-agent", "opencode"],
                         help="Coding agent type. Default claude-code. Use 'codex' for "
                              "user_enabled_codex (gpt-5.x via OAuth/OpenAI direct or OR).")
     parser.add_argument("--agent-timeout", type=int, default=None, help="Agent timeout in seconds")
+    parser.add_argument("--agent-timeout-note", default=None,
+                        help="recorded in the manifest when --agent-timeout deviates from the protocol default "
+                             "(e.g. a self-hosted server's measured per-step latency)")
+    parser.add_argument("--trial-budget", type=int, default=None,
+                        help="wrapper wall-clock budget per trial in seconds (TRIAL_BUDGET_SEC, default 5400); "
+                             "the multi-turn loop stops without an error when it runs out, so raise it together "
+                             "with --agent-timeout when the LLM endpoint is slower than a vendor API")
     parser.add_argument("--reasoning-effort", default=None,
                         choices=["low", "medium", "high"],
                         help="Reasoning effort for mini-swe-agent: routes through "
@@ -732,6 +857,10 @@ async def main():
                              "(OpenAI/ChatGPT: reasoning.effort; Anthropic: "
                              "thinking.budget_tokens low=1024/med=4096/high=16384). "
                              "DeepSeek ignores this knob.")
+    parser.add_argument("--opencode-version", default=None,
+                        help="opencode-ai release installed in the sandbox for --agent-type opencode "
+                             "(default: the wrapper's pin, 1.18.29; the paper's cohorts are pinned to "
+                             "1.15.13 in the plan file). Recorded in each trial's config.json.")
     parser.add_argument("--trials-dir", default=None, help="Trials directory (default: trials/)")
     parser.add_argument("--tasks", default=None, help="Comma-separated task names or globs")
     parser.add_argument("--skip-existing", action="store_true", help="Skip tasks with existing results")
@@ -739,14 +868,81 @@ async def main():
     parser.add_argument("--user-context-chars", type=int, default=3000)
     parser.add_argument("--call-user-on-completion", type=bool, default=True)
     parser.add_argument("--force-build", action="store_true", help="Force E2B template rebuild (recovers from corrupted template aliases)")
+    parser.add_argument("--shard", default=None,
+                        help="k/n: run only every n-th task starting at k (stable stride over the "
+                             "sorted task list, applied before --skip-existing). Used by the Slurm "
+                             "array launcher.")
+    parser.add_argument("--image-store", default=None,
+                        help="enroot only: .sqsh image store root (default: $SWT_IMAGE_STORE, "
+                             "else <repo>/enroot_images)")
+    parser.add_argument("--hosts-file", default=None,
+                        help="enroot only: hosts file mounted over /etc/hosts (default: generated "
+                             "from tasks/*/environment/seal-dns.sh)")
+    parser.add_argument("--no-egress-enforcement", action="store_true",
+                        help="enroot only: run containers on the host network instead of the "
+                             "default-deny egress namespace (debugging; recorded in the manifest and "
+                             "every trial config, and refused for leaderboard trial roots)")
+    parser.add_argument("--allow-porous-sandbox", action="store_true",
+                        help="permit a leaderboard trials root (trials/canonical_*) on a backend "
+                             "without enforced egress (e2b/docker, or --no-egress-enforcement)")
+    parser.add_argument("--vllm-endpoint", default=None,
+                        help="vllm backend: the serve job's endpoint.json, its log dir, or a base URL "
+                             "(default: $SWT_VLLM_ENDPOINT / $SWT_VLLM_BASE_URL)")
+    parser.add_argument("--vllm-wait-s", type=float, default=3600,
+                        help="vllm backend: how long to wait for the server to list the model (default 3600)")
     args = parser.parse_args()
+    # One top-level switch: --env-type > SWT_SANDBOX (.env) > e2b.
+    args.env_type = stage1_sandbox(args.env_type)
+    if args.trial_budget:
+        # read by user_agent.exec_helpers at import time; the wrappers are imported
+        # lazily (Harbor resolves the agent import path per trial), so this is early enough
+        os.environ["TRIAL_BUDGET_SEC"] = str(args.trial_budget)
+
+    # Per-seat backend + registry-name resolution (docs/llm_backends.md). A
+    # fully-qualified provider/model string passes through untouched.
+    agent_seat = resolve_seat_model("agent", args.model, seat_backend("agent", args.agent_backend))
+    user_seat = resolve_seat_model(
+        "user_sim", args.user_model or args.model, seat_backend("user_sim", args.user_sim_backend),
+    )
+    args.model = agent_seat.model
+    args.user_model = user_seat.model
+    log.info("Seats: agent=%s [%s]  user_sim=%s [%s]",
+             agent_seat.model, agent_seat.backend, user_seat.model, user_seat.backend)
+    llm_config.warn_if_uncatalogued(agent_seat.model)
+
+    # Self-hosted agent model: find the serve job's endpoint and wait until it
+    # lists the pinned model (the Slurm dependency only guarantees the serve job
+    # has *started*). Also refuse an effort the model's template cannot express.
+    vllm_endpoint = None
+    if agent_seat.backend == "vllm":
+        from serving import registry as serving_registry
+        from serving import vllm_endpoint as vllm_ep
+        served = pinned_route_model(agent_seat.model)
+        spec = serving_registry.spec_for_served_name(served)
+        if spec is None:
+            raise SystemExit(f"{agent_seat.model}: no serving recipe for {served!r} (serving/registry.py)")
+        if args.reasoning_effort and args.reasoning_effort not in spec.efforts:
+            raise SystemExit(f"{served}: --reasoning-effort {args.reasoning_effort!r} is not one of "
+                             f"{spec.efforts}; the chat template would silently map it elsewhere")
+        if args.vllm_endpoint is None and not any(os.environ.get(v) for v in vllm_ep.ENDPOINT_ENV):
+            raise SystemExit("vllm backend needs --vllm-endpoint (the serve job's endpoint.json / log dir / URL) "
+                             "or SWT_VLLM_ENDPOINT in the environment")
+        vllm_endpoint = vllm_ep.wait_ready(args.vllm_endpoint, served, timeout_s=args.vllm_wait_s,
+                                           api_key=os.environ.get(vllm_ep.CREDENTIAL_ENV), log=log.info)
+        if vllm_endpoint.max_model_len:
+            os.environ["SWT_VLLM_MAX_MODEL_LEN"] = str(vllm_endpoint.max_model_len)
+        os.environ["SWT_VLLM_BASE_URL"] = vllm_endpoint.base_url
 
     # Resolve model + key
     action_model, action_key, _env_var = resolve_model(args.model)
-    user_model, user_key, _ = resolve_model(args.user_model or args.model)
+    user_model, user_key, _ = resolve_model(args.user_model)
+    # LiteLLM spells the Bedrock route `bedrock/converse/<id>`; no API key applies.
+    user_model = to_litellm_model(user_model)
+    if user_seat.backend == "bedrock":
+        user_key = ""
 
     # User sim api_base — force real Anthropic endpoint when proxy is active
-    user_provider = (args.user_model or args.model).split("/", 1)[0]
+    user_provider = args.user_model.split("/", 1)[0]
     user_api_base = "https://api.anthropic.com" if user_provider == "anthropic" else None
 
     # Build shared agent env (proxy config — same for all tasks)
@@ -801,15 +997,90 @@ async def main():
     else:
         task_names = get_all_tasks()
 
+    # Shard BEFORE --skip-existing so the k/n partition is a pure function of the
+    # task list and stays stable when a shard is resubmitted after a partial run.
+    shard_suffix = ""
+    if args.shard:
+        from enroot_backend.images import shard_list
+        before = len(task_names)
+        task_names = shard_list(sorted(task_names), args.shard)
+        k, n = args.shard.split("/")
+        shard_suffix = f"-s{k}of{n}"
+        log.info("Shard %s: %d → %d tasks", args.shard, before, len(task_names))
+
+    # enroot: image store + DNS-sinkhole hosts file + egress proxy, forwarded to EnrootEnvironment.
+    enroot_kwargs: dict[str, str] = {}
+    egress_enforced = False
+    egress_proxy = None
+    if args.env_type == "enroot":
+        from enroot_backend.hosts import write_hosts_file
+        from enroot_backend.runtime import EnrootRuntime, enroot_version, register_cleanup
+        register_cleanup()
+        runtime = EnrootRuntime()
+        hosts_file = Path(args.hosts_file) if args.hosts_file else write_hosts_file(
+            runtime.hosts_path, REPO_ROOT / "tasks"
+        )
+        enroot_kwargs = {"hosts_file": str(hosts_file)}
+        if args.image_store:
+            enroot_kwargs["image_store_root"] = args.image_store
+        log.info("  enroot %s | runtime root %s | hosts file %s",
+                 enroot_version(), runtime.root, hosts_file)
+        if not args.no_egress_enforcement:
+            from enroot_backend.netns import namespaces_supported
+            from llm_config import aws_region
+            from proxies.egress_proxy import EgressProxy, max_route_idle_s
+            ok, why = namespaces_supported()
+            if not ok:
+                raise SystemExit(f"egress enforcement unavailable on this host ({why}); "
+                                 f"pass --no-egress-enforcement only for debugging")
+            runtime.prepare()
+            pinned_model = pinned_route_model(agent_seat.model)
+            reverse_routes = None  # default: the OpenRouter route
+            if vllm_endpoint is not None:
+                from serving import vllm_endpoint as vllm_ep
+                reverse_routes = {vllm_ep.ROUTE_PREFIX: vllm_ep.reverse_route(vllm_endpoint)}
+            egress_proxy = EgressProxy(
+                runtime.root / "egress.sock", aws_region=aws_region(),
+                fallback_log=runtime.root / "egress-unattributed.log",
+                llm_backend=agent_seat.backend, model=agent_seat.model,
+                llm_models=[pinned_model] if pinned_model else [],
+                ca_dir=runtime.root / "egress-ca",
+                reverse_routes=reverse_routes,
+            )
+            egress_proxy.start()
+            enroot_kwargs["egress_sock"] = str(egress_proxy.sock_path)
+            enroot_kwargs["egress_ca"] = str(egress_proxy.ca.ca_pem)
+            enroot_kwargs["egress_routes"] = sorted(egress_proxy.routes)
+            enroot_kwargs["egress_relay_idle_s"] = max_route_idle_s(egress_proxy.routes)
+            egress_enforced = True
+            os.environ["SWT_EGRESS_ENFORCED"] = "1"
+            log.info("  egress: default-deny namespace per container; proxy on %s; llm backend=%s pinned=%s",
+                     egress_proxy.sock_path, agent_seat.backend, pinned_model or "(CONNECT to backend host)")
+        else:
+            log.warning("  egress: NOT enforced (--no-egress-enforcement); containers share the host network")
+
     # Resolve task dirs
     trials_dir = Path(args.trials_dir) if args.trials_dir else REPO_ROOT / "trials"
     trials_dir.mkdir(parents=True, exist_ok=True)
+    # Leaderboard cohorts must run on an enforced sandbox: the hostname blocklist
+    # alone was bypassed in every cohort (GitHub CDN mirrors, DoH + --resolve, …).
+    if is_leaderboard_root(trials_dir) and not egress_enforced and not args.allow_porous_sandbox:
+        raise SystemExit(
+            f"{trials_dir} is a leaderboard trials root but egress is not enforced on "
+            f"env-type={args.env_type}. Use --env-type enroot (default enforcement) or pass "
+            f"--allow-porous-sandbox to override knowingly (recorded in the manifest)."
+        )
 
     # Filter completed
     if args.skip_existing:
         before = len(task_names)
         task_names = [t for t in task_names if not is_task_completed(t, trials_dir)]
         log.info("Skip existing: %d → %d tasks", before, len(task_names))
+        # The tasks left are being re-run; park their failed predecessors so the
+        # judge/aggregator never see two dirs for one (task, replicate).
+        n_archived = archive_incomplete_trials(task_names, trials_dir)
+        if n_archived:
+            log.info("Archived %d incomplete trial dir(s) under %s/", n_archived, FAILED_ARCHIVE_DIR)
 
     # Reproducibility metadata
     import subprocess as _sp
@@ -826,12 +1097,14 @@ async def main():
     print(f"Started:   {started_at}")
     print(f"Model:     {args.model}")
     print(f"User sim:  {args.user_model}")
-    print(f"Env:       {args.env_type or 'docker (default)'}")
+    print(f"Env:       {args.env_type}")
     print(f"Timeout:   {args.agent_timeout or 'default'}s")
-    print(f"Tag:       {args.tag}")
+    print(f"Tag:       {args.tag}{shard_suffix}")
     print(f"Workers:   {args.workers}")
     print(f"Trials:    {trials_dir}")
     print(f"Tasks:     {len(task_names)}")
+    if os.environ.get("SLURM_JOB_ID"):
+        print(f"Slurm:     job {os.environ['SLURM_JOB_ID']} on {os.uname().nodename}")
     print(f"{'='*70}\n")
 
     # Save manifest
@@ -843,17 +1116,36 @@ async def main():
         "model": args.model,
         "user_model": args.user_model,
         "agent_type": args.agent_type,
+        "agent_backend": agent_seat.backend,
+        "user_sim_backend": user_seat.backend,
+        "opencode_version": args.opencode_version if args.agent_type == "opencode" else None,
+        # the ripgrep shipped into the sandbox for opencode's grep/glob tools; cohorts
+        # without this field ran with those tools failing on every call
+        "opencode_ripgrep_version": opencode_dist.RIPGREP_VERSION if args.agent_type == "opencode" else None,
         "env_type": args.env_type,
+        "egress_enforced": egress_enforced,
+        "egress_policy_version": egress_policy.POLICY_VERSION if egress_enforced else None,
+        "allow_porous_sandbox": bool(args.allow_porous_sandbox),
+        # self-hosted agent model: what was served and by which job (the node
+        # address stays out of the shareable manifest)
+        "served_model": vllm_endpoint.served_model if vllm_endpoint else None,
+        "vllm_endpoint": {k: getattr(vllm_endpoint, k) for k in ("job_id", "port", "max_model_len", "vllm_version")}
+        if vllm_endpoint else None,
         "agent_timeout": args.agent_timeout,
+        "agent_timeout_note": args.agent_timeout_note,
+        "trial_budget_sec": int(os.environ.get("TRIAL_BUDGET_SEC", "5400")),
         "tag": args.tag,
         "workers": args.workers,
         "trials_dir": str(trials_dir),
         "task_count": len(task_names),
         "tasks": task_names,
+        "shard": args.shard,
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "hostname": os.uname().nodename,
     }
     manifest_dir = REPO_ROOT / "pipeline_logs"
     manifest_dir.mkdir(exist_ok=True)
-    manifest_path = manifest_dir / f"eval-{args.tag}-manifest.json"
+    manifest_path = manifest_dir / f"eval-{args.tag}{shard_suffix}-manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2))
     log.info("Manifest: %s", manifest_path)
 
@@ -884,6 +1176,9 @@ async def main():
             force_build=args.force_build,
             agent_type=args.agent_type,
             reasoning_effort=args.reasoning_effort,
+            enroot_kwargs=enroot_kwargs,
+            user_temperature=0.5 if user_seat.supports_temperature else None,
+            opencode_version=args.opencode_version,
         )
         trial_configs.append(tc)
 
@@ -907,6 +1202,11 @@ async def main():
             "TimeoutException",    # sandbox lost mid-run (gRPC unavailable)
             "ConnectTimeout",      # httpcore network blip during sandbox create
             "AddTestsDirError",    # transient docker upload_dir failure
+            "EnrootSetupError",    # enroot: tmpfs pressure / create race on a busy node
+            # Agent bootstrap never reached the model: a stalled apt mirror /
+            # npm registry (2026-09-11) or a slow sandbox start. Retrying costs
+            # nothing model-side and turns a phantom 0.0 into a real trial.
+            "AgentSetupTimeoutError",
         ],
         min_wait_sec=60.0,
         max_wait_sec=300.0,
@@ -989,7 +1289,7 @@ async def main():
     # Write summary JSON
     summary_dir = REPO_ROOT / "pipeline_logs"
     summary_dir.mkdir(exist_ok=True)
-    summary_path = summary_dir / f"eval-{args.tag}-summary.json"
+    summary_path = summary_dir / f"eval-{args.tag}{shard_suffix}-summary.json"
     summary_data = {
         "tag": args.tag,
         "model": args.model,

@@ -46,6 +46,7 @@ from eval.correctness.sandbox import (  # noqa: E402
     judge_timeout_for_task,
     run_judge_in_e2b,
 )
+from patch_normalize import apply_candidates as _patch_apply_candidates  # noqa: E402  (src/ on sys.path via sandbox)
 from eval.correctness.generate_task_goals import generate_one as _phase1_generate_one
 from eval.correctness._env import load_dotenv  # shared .env loader
 
@@ -145,8 +146,18 @@ async def _phase2_one(job: dict, oauth_token: str, sem: asyncio.Semaphore,
     if not agent_patch_p.exists():
         result["status"] = "skipped_no_patch"
         return result
+    # A cumulative diff spanning hundreds of files is run-generated pollution
+    # (module cache / diverged baseline), not the agent's edits; judging it as-is
+    # yields a false "incorrect". Repair first (src/repair_polluted_patches.py).
+    if (trial_dir / "agent" / "diff_polluted.flag").exists():
+        result["status"] = "skipped_polluted_patch"
+        result["error"] = "diff_polluted.flag present; run repair_polluted_patches before judging"
+        return result
     agent_patch = agent_patch_p.read_text()
-    if len(agent_patch.strip()) < 100:
+    # "Empty" means no gradable edit to the task repo: a banner-only recording,
+    # or a diff whose only hunks touch scratch clones the agent made under /tmp
+    # (apply_candidates() keeps the task repo's section only).
+    if len(agent_patch.strip()) < 100 or not _patch_apply_candidates(agent_patch):
         result["status"] = "skipped_empty_patch"
         result["patch_bytes"] = len(agent_patch)
         return result
@@ -218,6 +229,8 @@ async def _phase2_one(job: dict, oauth_token: str, sem: asyncio.Semaphore,
     verdict["judge_exit_code"] = sb.exit_code
     if sb.judge_model:
         verdict["judge_model"] = sb.judge_model
+    if sb.judge_backend:
+        verdict["judge_backend"] = sb.judge_backend
     verdict["judge_phase"] = 2
     verdict["rubric_n_goals"] = len(rubric.get("completeness_goals", []))
 
@@ -268,18 +281,24 @@ async def amain() -> int:
     )
 
     load_dotenv()
-    if not os.environ.get("E2B_API_KEY"):
-        print("ERROR: E2B_API_KEY not set", file=sys.stderr)
+    from eval.correctness.judge_sandbox import check_backend_prereqs, selected_backend
+    backend = selected_backend()
+    problem = check_backend_prereqs(backend)
+    if problem:
+        print(f"ERROR: {problem}", file=sys.stderr)
         return 2
+    log.info("judge sandbox backend: %s", backend)
+    # Judge seat auth, per its backend (native key/OAuth, OpenRouter key, Bedrock
+    # credentials, or codex auth blob). See docs/llm_backends.md.
+    import llm_config
+    judge = llm_config.judge_model()
+    problem = llm_config.check_judge_auth(judge)
+    if problem:
+        print(f"ERROR: {problem}", file=sys.stderr)
+        return 2
+    log.info("judge model: %s [%s]", judge.model, judge.backend)
     api_key = os.environ.get("ANTHROPIC_API_KEY") or None
     oauth = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
-    if not (api_key or oauth):
-        print("ERROR: need ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN",
-              file=sys.stderr)
-        return 2
-    auth_kind = ("ANTHROPIC_API_KEY (pay-per-token)" if api_key
-                 else "CLAUDE_CODE_OAUTH_TOKEN (subscription)")
-    log.info("judge auth: %s", auth_kind)
 
     if not args.plan.exists():
         print(f"ERROR: plan not found: {args.plan}", file=sys.stderr)

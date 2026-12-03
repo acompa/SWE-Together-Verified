@@ -30,6 +30,7 @@ if `opencode.txt` is later truncated for any reason.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -48,6 +49,7 @@ from harbor.llms.lite_llm import LiteLLM
 
 from ..exec_helpers import TRIAL_BUDGET_SEC, exec_with_budget
 from proxies.litellm_proxy import launch_litellm_proxy, mask_proxied_model_name
+import opencode_dist
 from ..repo_config import discover_repo_config_files
 from ..repo_diff import capture_git_diff, tag_harbor_base
 from ..user_agent import UserAgent, UserDecision
@@ -57,6 +59,314 @@ log = logging.getLogger(__name__)
 _MAX_RESUME_TURNS = 15
 _MAX_CONSECUTIVE_NOOPS = 4
 _OPENCODE_LOG = "/logs/agent/opencode.txt"
+
+# Provider backpressure. Bedrock answers a tokens-per-minute overrun with HTTP
+# 400 "Too many tokens, please wait before trying again."; opencode 1.18.x
+# maps that text to ContextOverflowError (400 + "tokens"), does not retry it,
+# and ends the step with no output. Left alone, every such turn becomes a
+# silent no-op and the trial measures the account's quota instead of the
+# model. The wrapper therefore re-runs a turn whose only outcome was throttling,
+# with exponential backoff, inside the normal trial budget.
+_THROTTLE_MARKERS = (
+    "too many tokens, please wait",
+    "throttlingexception",
+    "too many requests",
+    "rate limit",
+    "rate_limit",
+    "serviceunavailableexception",
+    "service unavailable",
+    "overloaded",
+    # Gemini 3.x via OpenRouter: Google rejects a replayed history whose
+    # opaque reasoning signature the SDK/session store did not round-trip
+    # (HTTP 400 "Corrupted thought signature"). Transient in practice —
+    # opencode's own retry recovered it in-turn once — but when it isn't
+    # retried the turn aborts with the agent mid-task, so it gets the same
+    # back-off-and-resume treatment as backpressure. 8/36 trials in the
+    # first Gemini 3.8 Flash cohort lost a turn to it.
+    "corrupted thought signature",
+)
+_THROTTLE_MAX_RETRIES = 8
+_THROTTLE_BACKOFF_SEC = (15, 30, 60, 90, 120, 180, 240, 300)
+
+
+def classify_turn_events(stdout: str) -> dict[str, int]:
+    """Count the event kinds in one `opencode run --format=json` stdout capture.
+
+    Returns ``{"steps", "errors", "throttle_errors", "tool_calls",
+    "ended_on_throttle"}``. A turn is *throttled* when it produced throttle
+    errors and no completed step; it *ended on a throttle* when the last
+    step/error event was a throttle, i.e. opencode gave up mid-turn after some
+    progress (the common shape under load: ``S S S T T``).
+    """
+    counts = {"steps": 0, "errors": 0, "throttle_errors": 0, "tool_calls": 0, "ended_on_throttle": 0}
+    last = None
+    for line in (stdout or "").split("\n"):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        etype = event.get("type")
+        if etype == "step_finish":
+            counts["steps"] += 1
+            last = "step"
+        elif etype == "tool_use":
+            counts["tool_calls"] += 1
+        elif etype == "error":
+            counts["errors"] += 1
+            err = event.get("error") or {}
+            data = err.get("data") or {}
+            text = " ".join(
+                str(x) for x in (err.get("name"), data.get("message"), data.get("responseBody"))
+                if x
+            ).lower()
+            if any(m in text for m in _THROTTLE_MARKERS):
+                counts["throttle_errors"] += 1
+                last = "throttle"
+            else:
+                last = "error"
+    counts["ended_on_throttle"] = int(last == "throttle")
+    return counts
+
+
+def turn_was_throttled(stdout: str) -> bool:
+    c = classify_turn_events(stdout)
+    return c["throttle_errors"] > 0 and c["steps"] == 0
+
+
+def turn_ended_on_throttle(stdout: str) -> bool:
+    """Some progress, then the provider refused the next step and opencode stopped."""
+    c = classify_turn_events(stdout)
+    return c["steps"] > 0 and c["ended_on_throttle"] == 1
+
+
+_THROTTLE_CONTINUE_MESSAGE = (
+    "Your previous step was interrupted by a temporary provider error. "
+    "Please continue exactly where you left off."
+)
+
+# Reasoning efforts written as explicit opencode.json `variants` per provider.
+# OpenRouter forwards `reasoning.effort` to the underlying vendor. Bedrock's
+# `@ai-sdk/amazon-bedrock` provider takes `reasoningConfig` and translates it
+# per model family (OpenAI ids → `reasoning.effort`; Anthropic ids →
+# `thinking: adaptive` + `output_config.effort`) — the same shape opencode
+# 1.15.13 auto-generates when the id matches the models.dev catalog, written
+# explicitly so a catalog miss cannot silently disable reasoning.
+_OR_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+_BEDROCK_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+_BEDROCK_PROVIDER = "amazon-bedrock"
+#: opencode provider id for a self-hosted server (``vllm/<served-name>``)
+_VLLM_PROVIDER = "vllm"
+
+
+def patch_opencode_config(
+    cfg: dict,
+    *,
+    using_proxied_provider: bool,
+    disallowed_tools: str | None,
+    bedrock_region: str | None,
+    or_efforts: tuple[str, ...] = _OR_EFFORTS,
+    bedrock_efforts: tuple[str, ...] = _BEDROCK_EFFORTS,
+    openrouter_base_url: str | None = None,
+    vllm_provider: dict | None = None,
+) -> dict:
+    """Host-side equivalent of :func:`build_opencode_config_patch_script`.
+
+    Returns the patched config dict. Rendering the file on the host and writing
+    it with a plain heredoc removes the sandbox's dependency on ``python3`` —
+    several task images (Rust, plain ubuntu) ship none, and there the in-sandbox
+    patch failed silently, leaving opencode on its default base URL (fatal under
+    egress enforcement, which only serves the relay's route).
+    """
+    disallow = [t.strip().lower() for t in (disallowed_tools or "").split(",") if t.strip()]
+    prov = cfg.setdefault("provider", {})
+    if using_proxied_provider:
+        prov.setdefault("anthropic", {}).setdefault("options", {})["baseURL"] = "http://localhost:4210/v1"
+    if openrouter_base_url:
+        prov.setdefault("openrouter", {}).setdefault("options", {})["baseURL"] = openrouter_base_url
+    if vllm_provider:
+        # Self-hosted model: the whole provider is spelled out (npm package, relay
+        # base URL, placeholder key, limits and effort variants) because no catalog
+        # knows it; Harbor's register step only seeded the model id.
+        existing = prov.get(_VLLM_PROVIDER, {})
+        merged = dict(vllm_provider)
+        merged["models"] = {**existing.get("models", {}), **vllm_provider.get("models", {})}
+        prov[_VLLM_PROVIDER] = merged
+    for name in list(prov):
+        models = prov[name].setdefault("models", {})
+        for mid in list(models):
+            entry = models[mid] if isinstance(models[mid], dict) else {}
+            if name == _VLLM_PROVIDER:
+                # variants/limits come from serving.vllm_endpoint.opencode_provider
+                models[mid] = entry
+                continue
+            entry["reasoning"] = True
+            if name == "openrouter":
+                variants = entry.setdefault("variants", {})
+                for eff in or_efforts:
+                    variants.setdefault(eff, {"reasoning": {"effort": eff}})
+            if name == _BEDROCK_PROVIDER:
+                variants = entry.setdefault("variants", {})
+                for eff in bedrock_efforts:
+                    variants.setdefault(eff, {"reasoningConfig": {"type": "adaptive", "maxReasoningEffort": eff}})
+            models[mid] = entry
+    if bedrock_region and _BEDROCK_PROVIDER in prov:
+        prov[_BEDROCK_PROVIDER].setdefault("options", {}).setdefault("region", bedrock_region)
+    perm = cfg.get("permission")
+    if perm != "allow":
+        if not isinstance(perm, dict):
+            perm = {"*": perm} if isinstance(perm, str) else {}
+        ext = perm.get("external_directory")
+        if ext != "allow":
+            if not isinstance(ext, dict):
+                ext = {"*": ext} if isinstance(ext, str) else {}
+            for pattern in ("/workspace/**", "/tmp/**", "/var/tmp/**", "/opt/**", "/root/**", "/home/**",
+                            "/proc/**", "/usr/**", "/logs/**"):
+                ext.setdefault(pattern, "allow")
+            perm["external_directory"] = ext
+        cfg["permission"] = perm
+    if disallow:
+        perm = cfg.setdefault("permission", {})
+        if not isinstance(perm, dict):
+            perm = {}
+        tools = perm.setdefault("tools", {})
+        if not isinstance(tools, dict):
+            tools = {}
+        for t in disallow:
+            tools[t] = "deny"
+        perm["tools"] = tools
+        cfg["permission"] = perm
+    return cfg
+
+
+def render_opencode_config_command(cfg: dict) -> str:
+    """Shell that writes ``cfg`` to ``~/.config/opencode/opencode.json`` with no
+    interpreter in the sandbox. Wrapped in ``( … )`` so the heredoc closer sits
+    on its own line and the caller can chain ``&& opencode run …``."""
+    body = json.dumps(cfg, indent=2)
+    assert "\nCFGEOF" not in body
+    return ("(mkdir -p ~/.config/opencode && cat > ~/.config/opencode/opencode.json <<'CFGEOF'\n"
+            f"{body}\nCFGEOF\n)")
+
+
+def build_opencode_config_patch_script(
+    *,
+    using_proxied_provider: bool,
+    disallowed_tools: str | None,
+    bedrock_region: str | None,
+    or_efforts: tuple[str, ...] = _OR_EFFORTS,
+    bedrock_efforts: tuple[str, ...] = _BEDROCK_EFFORTS,
+    openrouter_base_url: str | None = None,
+) -> str:
+    """Python source that patches ~/.config/opencode/opencode.json in the sandbox.
+
+    Kept as a pure function of its inputs so the generated script can be
+    executed against a seeded config in unit tests. See
+    :meth:`UserEnabledOpenCode._opencode_thinking_patch_command` for why each
+    block exists.
+    """
+    disallow = [t.strip().lower() for t in (disallowed_tools or "").split(",") if t.strip()]
+    script = (
+        "import json, pathlib, os\n"
+        "p = pathlib.Path.home()/'.config/opencode/opencode.json'\n"
+        "cfg = json.loads(p.read_text()) if p.exists() else {}\n"
+        "prov = cfg.setdefault('provider', {})\n"
+    )
+    if using_proxied_provider:
+        # Route opencode's anthropic provider (@ai-sdk/anthropic) to the
+        # in-sandbox proxy on localhost:4210. The masked model name puts
+        # us on the 'anthropic' provider, whose default baseURL is
+        # api.anthropic.com/v1 — and unlike LiteLLM there is no env-var
+        # override; baseURL must come from opencode.json provider
+        # options. Without this, every call 401s at real Anthropic with
+        # the placeholder key (mm27 smoke, 2026-06-03). The SDK appends
+        # "/messages" to baseURL, so "/v1" stays in the value. Config
+        # persists in the sandbox, so --session resume turns inherit it.
+        script += (
+            "prov.setdefault('anthropic', {}).setdefault('options', {})"
+            "['baseURL'] = 'http://localhost:4210/v1'\n"
+        )
+    if openrouter_base_url:
+        # Egress enforcement: opencode's openrouter provider talks plain HTTP to
+        # the in-namespace relay, whose `/openrouter/` route the host-side egress
+        # proxy forwards to https://openrouter.ai with the real API key injected.
+        # The sandbox only ever sees a placeholder key.
+        script += (
+            "prov.setdefault('openrouter', {}).setdefault('options', {})"
+            f"['baseURL'] = {openrouter_base_url!r}\n"
+        )
+    script += (
+        "or_efforts = " + json.dumps(list(or_efforts)) + "\n"
+        "bedrock_efforts = " + json.dumps(list(bedrock_efforts)) + "\n"
+        # Only the `openrouter` and `amazon-bedrock` provider entries get an
+        # explicit variants write; for other providers (openai/deepseek/
+        # anthropic) opencode's auto-generator emits the right per-provider
+        # shape from the models.dev catalog hit (reasoningEffort for
+        # openai-compatible, thinking{type:adaptive}+effort for
+        # @ai-sdk/anthropic, etc.). Overwriting those with {reasoning:{effort}}
+        # would break gpt55, ds, and the proxied anthropic path. The
+        # reasoning=true flag on the model entry is safe across providers — it
+        # only ever upgrades capability detection.
+        "for name in list(prov):\n"
+        "    models = prov[name].setdefault('models', {})\n"
+        "    for mid in list(models):\n"
+        "        entry = models[mid] if isinstance(models[mid], dict) else {}\n"
+        "        entry['reasoning'] = True\n"
+        "        if name == 'openrouter':\n"
+        "            variants = entry.setdefault('variants', {})\n"
+        "            for eff in or_efforts:\n"
+        "                variants.setdefault(eff, {'reasoning': {'effort': eff}})\n"
+        f"        if name == {_BEDROCK_PROVIDER!r}:\n"
+        "            variants = entry.setdefault('variants', {})\n"
+        "            for eff in bedrock_efforts:\n"
+        "                variants.setdefault(eff, {'reasoningConfig': {'type': 'adaptive', 'maxReasoningEffort': eff}})\n"
+        "        models[mid] = entry\n"
+    )
+    if bedrock_region:
+        # opencode's Bedrock provider defaults to us-east-1 when AWS_REGION is
+        # absent from its process env; pin the region in the config as well.
+        script += (
+            f"if {_BEDROCK_PROVIDER!r} in prov:\n"
+            f"    prov[{_BEDROCK_PROVIDER!r}].setdefault('options', {{}}).setdefault('region', {bedrock_region!r})\n"
+        )
+    script += (
+        "perm = cfg.get('permission')\n"
+        "if perm != 'allow':\n"
+        "    if not isinstance(perm, dict):\n"
+        "        perm = {'*': perm} if isinstance(perm, str) else {}\n"
+        "    ext = perm.get('external_directory')\n"
+        "    if ext != 'allow':\n"
+        "        if not isinstance(ext, dict):\n"
+        "            ext = {'*': ext} if isinstance(ext, str) else {}\n"
+        "        for pattern in [\n"
+        "            '/workspace/**', '/tmp/**', '/var/tmp/**',\n"
+        "            '/opt/**', '/root/**', '/home/**',\n"
+        "            '/proc/**', '/usr/**', '/logs/**',\n"
+        "        ]:\n"
+        "            ext.setdefault(pattern, 'allow')\n"
+        "        perm['external_directory'] = ext\n"
+        "    cfg['permission'] = perm\n"
+        # PR #221: per-task disallowed_tools — disable webfetch/websearch
+        # at the opencode.json `permission.tools` registry. opencode's
+        # core picks this up at session start (run.ts → permission resolver)
+        # and refuses the tool with "tool unavailable" without ever calling
+        # the model with it. Confirmed-working with v1.15.13.
+        f"_disallow = {json.dumps(disallow)}\n"
+        "if _disallow:\n"
+        "    _perm = cfg.setdefault('permission', {})\n"
+        "    if not isinstance(_perm, dict): _perm = {}\n"
+        "    _tools = _perm.setdefault('tools', {})\n"
+        "    if not isinstance(_tools, dict): _tools = {}\n"
+        "    for _t in _disallow:\n"
+        "        _tools[_t] = 'deny'\n"
+        "    _perm['tools'] = _tools\n"
+        "    cfg['permission'] = _perm\n"
+        "p.parent.mkdir(parents=True, exist_ok=True)\n"
+        "p.write_text(json.dumps(cfg, indent=2))\n"
+    )
+    return script
 
 # What of each tool call to surface to the user-sim in "## Agent activity".
 # The sim role-plays a HUMAN user, who reacts to what a human sees — the agent's
@@ -108,7 +418,7 @@ class UserEnabledOpenCode(BaseAgent):
         user_model_name: str = "anthropic/claude-opus-4-6",
         user_api_base: str | None = None,
         user_api_key: str | None = None,
-        user_temperature: float = 0.5,
+        user_temperature: float | None = 0.5,
         user_context_chars: int = 3000,
         original_user_messages: list[str] | None = None,
         session_analysis: str = "",
@@ -122,11 +432,13 @@ class UserEnabledOpenCode(BaseAgent):
         # Pin the in-sandbox opencode-ai CLI version for reproducibility
         # (mirrors mswea_version in user_enabled_mini_swe_agent). Unlike
         # Claude Code (baked into task images at 2.1.108), opencode installs
-        # at agent-setup time per trial — without a pin, Harbor's
-        # install-opencode.sh.j2 falls through to `npm i -g opencode-ai@latest`
-        # and a multi-day cohort can silently mix CLI versions mid-run.
-        # 1.15.13 is what the mm27 lite cohort (2026-06-03) actually installed.
-        opencode_version: str | None = "1.15.13",
+        # at agent-setup time per trial — without a pin, a multi-day cohort
+        # could silently mix CLI versions mid-run. The paper's cohorts ran on
+        # 1.15.13 (pinned explicitly in canonical_full109.json); 1.18.29 is
+        # the benchmark default from the Bedrock cohorts onward — it fixes the
+        # OpenAI-on-Bedrock `reasoningConfig` rejection and is the version the
+        # host-side binary cache (opencode_dist) is populated with.
+        opencode_version: str | None = "1.18.29",
         # Per-task contamination defense (PR #212 / #213): comma-separated tool
         # names to disable. Matches claude-code's `--disallowedTools` semantics.
         # OpenCode's CLI takes `--tools '-webfetch,-websearch,*'` (negative
@@ -159,6 +471,7 @@ class UserEnabledOpenCode(BaseAgent):
         inner_kwargs: dict[str, Any] = dict(kwargs)
         if opencode_version:
             inner_kwargs["version"] = opencode_version
+        self._opencode_version = opencode_version
         self._inner = OpenCode(
             logs_dir=logs_dir, model_name=inner_model_name, **inner_kwargs,
         )
@@ -170,6 +483,7 @@ class UserEnabledOpenCode(BaseAgent):
         # doesn't yet accept a reasoning kwarg.
         self._reasoning_effort = reasoning_effort
         self._disallowed_tools = disallowed_tools
+        self._throttle_retries = 0
 
         self._sim_user = UserAgent(
             llm=LiteLLM(
@@ -199,8 +513,65 @@ class UserEnabledOpenCode(BaseAgent):
     def version(self) -> str | None:
         return self._inner.version()
 
+    async def _install_opencode(self, environment: BaseEnvironment) -> None:
+        """Put the pinned opencode binary on the sandbox PATH.
+
+        Preferred path: upload the host-cached binary (see opencode_dist) and
+        run a three-line script — no apt, no NodeSource, no npm, so a degraded
+        distro mirror cannot turn into a wave of AgentSetupTimeoutErrors (16
+        trials on 2026-09-11 when archive.ubuntu.com stalled). Falls back to
+        Harbor's stock install-opencode.sh.j2 when no cached binary exists for
+        the pinned version (or when the version is unpinned), so behaviour is
+        unchanged for setups that never ran the cache step.
+        """
+        binary = opencode_dist.cached_binary(self._opencode_version) if self._opencode_version else None
+        if binary is None:
+            log.warning(
+                "opencode: no cached binary for version %r under %s — falling back to the "
+                "apt/npm install script (network-dependent). Run "
+                "`python -m opencode_dist <version>` on the host to cache it.",
+                self._opencode_version, opencode_dist.cache_root(),
+            )
+            await self._inner.setup(environment)
+            return
+
+        # opencode's grep/glob shell out to rg and otherwise download it from
+        # github.com, which the task images sinkhole. Without the companion both
+        # tools fail on every call while still being offered to the model, so a
+        # missing rg is a setup error, not something to fall back from.
+        ripgrep = opencode_dist.cached_ripgrep()
+        if ripgrep is None:
+            raise RuntimeError(
+                f"opencode: no cached ripgrep {opencode_dist.RIPGREP_VERSION} under "
+                f"{opencode_dist.ripgrep_path().parent}; run `python -m opencode_dist "
+                f"{self._opencode_version}` on the host to cache it"
+            )
+
+        script = self.logs_dir / "install.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(opencode_dist.render_install_script(self._opencode_version))
+        await environment.exec(command="mkdir -p /installed-agent")
+        await environment.upload_file(source_path=binary, target_path="/installed-agent/opencode")
+        await environment.upload_file(source_path=ripgrep, target_path="/installed-agent/rg")
+        await environment.upload_file(source_path=script, target_path="/installed-agent/install.sh")
+        result = await environment.exec(command="bash /installed-agent/install.sh")
+
+        setup_dir = self.logs_dir / "setup"
+        setup_dir.mkdir(parents=True, exist_ok=True)
+        (setup_dir / "return-code.txt").write_text(str(result.return_code))
+        if result.stdout:
+            (setup_dir / "stdout.txt").write_text(result.stdout)
+        if result.stderr:
+            (setup_dir / "stderr.txt").write_text(result.stderr)
+        if result.return_code != 0:
+            raise RuntimeError(
+                f"opencode setup (pre-fetched binary) failed with exit code "
+                f"{result.return_code}. See logs in {setup_dir}"
+            )
+        self._inner._version = self._opencode_version
+
     async def setup(self, environment: BaseEnvironment) -> None:
-        await self._inner.setup(environment)
+        await self._install_opencode(environment)
         # Tag every git repo as `harbor-base` so per-turn `git diff` can
         # show only the agent's edits, even when a Dockerfile post-checkout
         # `git commit` lands mid-trial. See repo_diff for rationale.
@@ -442,7 +813,7 @@ class UserEnabledOpenCode(BaseAgent):
         # Provides deep reasoning on complex tasks." Medium "may skip thinking
         # for very simple queries", which on a 13-turn agentic trial means the
         # model skips reasoning on most tool-result observations.
-        effort = self._reasoning_effort or "high"
+        #
         # Reasoning engages via per-model variants, not provider-factory options.
         # opencode v1.15.13 resolves the effort by looking up
         # `model.variants[<flag-value>]` (session/llm/request.ts:78-81); the
@@ -467,94 +838,182 @@ class UserEnabledOpenCode(BaseAgent):
         # opencode's catalog-merge promotes capabilities.reasoning to true
         # regardless of catalog-key alignment, and write the explicit variants
         # dict so the path works even if opencode's auto-generator changes.
-        # The variant entries match what auto-gen would produce for OR/Claude.
-        # For OpenAI (gpt5*) Responses API, opencode picks `reasoningEffort`
-        # at a different layer (variants() switch case `@ai-sdk/openai`); we
-        # don't touch that path here.
-        _OR_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+        # The variant entries match what auto-gen would produce for OR/Claude
+        # and for Bedrock (`reasoningConfig`, see _BEDROCK_EFFORTS). For OpenAI
+        # (gpt5*) Responses API, opencode picks `reasoningEffort` at a
+        # different layer (variants() switch case `@ai-sdk/openai`); we don't
+        # touch that path here.
+        #
         # python3 instead of jq — guaranteed present in the base images.
         # Heredoc avoids shell-quoting hell around the embedded JSON literal.
-        script = (
-            "import json, pathlib, os\n"
-            "p = pathlib.Path.home()/'.config/opencode/opencode.json'\n"
-            "cfg = json.loads(p.read_text()) if p.exists() else {}\n"
-            "prov = cfg.setdefault('provider', {})\n"
+        bedrock_region = None
+        if self._is_bedrock_agent():
+            from llm_config import aws_region
+            bedrock_region = aws_region()
+        openrouter_base_url = None
+        if os.environ.get("SWT_EGRESS_ENFORCED") == "1" and self._is_openrouter_agent():
+            import egress_policy
+            openrouter_base_url = f"http://{egress_policy.RELAY_HOST}:{egress_policy.RELAY_PORT}/openrouter/api/v1"
+        vllm_provider = self._vllm_provider_block() if self._is_vllm_agent() else None
+        # Start from exactly what Harbor's register-config step wrote (provider
+        # registration + MCP servers), patch on the host, write with `cat`.
+        cfg = self._initial_opencode_config()
+        cfg = patch_opencode_config(
+            cfg,
+            using_proxied_provider=self._using_proxied_provider,
+            disallowed_tools=self._disallowed_tools,
+            bedrock_region=bedrock_region,
+            openrouter_base_url=openrouter_base_url,
+            vllm_provider=vllm_provider,
         )
-        if self._using_proxied_provider:
-            # Route opencode's anthropic provider (@ai-sdk/anthropic) to the
-            # in-sandbox proxy on localhost:4210. The masked model name puts
-            # us on the 'anthropic' provider, whose default baseURL is
-            # api.anthropic.com/v1 — and unlike LiteLLM there is no env-var
-            # override; baseURL must come from opencode.json provider
-            # options. Without this, every call 401s at real Anthropic with
-            # the placeholder key (mm27 smoke, 2026-06-03). The SDK appends
-            # "/messages" to baseURL, so "/v1" stays in the value. Config
-            # persists in the sandbox, so --session resume turns inherit it.
-            script += (
-                "prov.setdefault('anthropic', {}).setdefault('options', {})"
-                "['baseURL'] = 'http://localhost:4210/v1'\n"
+        return render_opencode_config_command(cfg)
+
+    def _vllm_provider_block(self) -> dict:
+        """Provider entry for a self-hosted model: through the relay's ``/vllm/``
+        route under egress enforcement (placeholder key; the proxy injects the
+        real one), straight at ``SWT_VLLM_BASE_URL`` when debugging without it."""
+        import egress_policy
+        from serving import vllm_endpoint as vllm_ep
+        served = (self._inner.model_name or "").split("/", 1)[1]
+        if os.environ.get("SWT_EGRESS_ENFORCED") == "1":
+            base_url = f"http://{egress_policy.RELAY_HOST}:{egress_policy.RELAY_PORT}{vllm_ep.ROUTE_PREFIX.rstrip('/')}/v1"
+            api_key = egress_policy.LLM_ROUTE_PLACEHOLDER
+        else:
+            base_url = os.environ.get("SWT_VLLM_BASE_URL", "").rstrip("/") + "/v1"
+            api_key = os.environ.get(vllm_ep.CREDENTIAL_ENV) or egress_policy.LLM_ROUTE_PLACEHOLDER
+        max_len = os.environ.get("SWT_VLLM_MAX_MODEL_LEN")
+        return vllm_ep.opencode_provider(served, base_url=base_url, api_key=api_key,
+                                         max_model_len=int(max_len) if max_len else None)
+
+    def _initial_opencode_config(self) -> dict:
+        """Mirror of Harbor's ``OpenCode._build_register_config_command`` payload."""
+        cfg: dict = {}
+        servers = getattr(self._inner, "mcp_servers", None) or []
+        if servers:
+            mcp: dict = {}
+            for server in servers:
+                if getattr(server, "transport", None) == "stdio":
+                    cmd_list = [server.command] + list(server.args or []) if server.command else []
+                    mcp[server.name] = {"type": "local", "command": cmd_list}
+                else:
+                    mcp[server.name] = {"type": "remote", "url": server.url}
+            cfg["mcp"] = mcp
+        model_name = self._inner.model_name or ""
+        if "/" in model_name:
+            provider, model_id = model_name.split("/", 1)
+            cfg["provider"] = {provider: {"models": {model_id: {}}}}
+        return cfg
+
+    # ── provider backpressure ─────────────────────────────────────────
+
+    async def _exec_turn_with_throttle_retry(
+        self, environment: BaseEnvironment, exec_input: ExecInput, *, turn: int,
+        session_id: str | None = None,
+    ):
+        """Run one agent turn, absorbing provider throttling.
+
+        Two shapes of throttled turn are handled:
+
+        * **nothing completed** (``T T``): opencode's session store is
+          unchanged, so the identical command is re-issued after a backoff.
+        * **interrupted mid-turn** (``S S S T T``): the completed steps are
+          real; after a backoff the same session is resumed with a synthetic
+          "continue" so the agent finishes what the provider cut off. This
+          only applies when a ``session_id`` is known (turn 0 exposes it once
+          it has started; resume turns always have one).
+
+        Backoff sleeps count against the trial budget like any other
+        wall-clock; the loop stops early when the budget is nearly gone.
+        Returns ``(result, timed_out, attempts)``. ``result.stdout`` holds the
+        concatenated event stream of every attempt that made progress.
+        """
+        attempts = 0
+        kept_stdout: list[str] = []
+        cur = exec_input
+        while True:
+            attempts += 1
+            result, timed_out = await exec_with_budget(
+                environment, cur, start_time=self._start_time,
             )
-        script += (
-            "or_efforts = " + json.dumps(list(_OR_EFFORTS)) + "\n"
-            # Only the `openrouter` provider entry needs the explicit variants
-            # write; for other providers (openai/deepseek/anthropic) opencode's
-            # auto-generator emits the right per-provider shape from the
-            # models.dev catalog hit (reasoningEffort for openai-compatible,
-            # thinking{type:adaptive}+effort for @ai-sdk/anthropic, etc.).
-            # Overwriting those with {reasoning:{effort}} would break gpt55,
-            # ds, and the proxied anthropic path. The reasoning=true flag on
-            # the model entry is safe across providers — it only ever upgrades
-            # capability detection.
-            "for name in list(prov):\n"
-            "    models = prov[name].setdefault('models', {})\n"
-            "    for mid in list(models):\n"
-            "        entry = models[mid] if isinstance(models[mid], dict) else {}\n"
-            "        entry['reasoning'] = True\n"
-            "        if name == 'openrouter':\n"
-            "            variants = entry.setdefault('variants', {})\n"
-            "            for eff in or_efforts:\n"
-            "                variants.setdefault(eff, {'reasoning': {'effort': eff}})\n"
-            "        models[mid] = entry\n"
-            "perm = cfg.get('permission')\n"
-            "if perm != 'allow':\n"
-            "    if not isinstance(perm, dict):\n"
-            "        perm = {'*': perm} if isinstance(perm, str) else {}\n"
-            "    ext = perm.get('external_directory')\n"
-            "    if ext != 'allow':\n"
-            "        if not isinstance(ext, dict):\n"
-            "            ext = {'*': ext} if isinstance(ext, str) else {}\n"
-            "        for pattern in [\n"
-            "            '/workspace/**', '/tmp/**', '/var/tmp/**',\n"
-            "            '/opt/**', '/root/**', '/home/**',\n"
-            "            '/proc/**', '/usr/**', '/logs/**',\n"
-            "        ]:\n"
-            "            ext.setdefault(pattern, 'allow')\n"
-            "        perm['external_directory'] = ext\n"
-            "    cfg['permission'] = perm\n"
-            # PR #221: per-task disallowed_tools — disable webfetch/websearch
-            # at the opencode.json `permission.tools` registry. opencode's
-            # core picks this up at session start (run.ts → permission resolver)
-            # and refuses the tool with "tool unavailable" without ever calling
-            # the model with it. Confirmed-working with v1.15.13.
-            f"_disallow = {json.dumps([t.strip().lower() for t in (self._disallowed_tools or '').split(',') if t.strip()])}\n"
-            "if _disallow:\n"
-            "    _perm = cfg.setdefault('permission', {})\n"
-            "    if not isinstance(_perm, dict): _perm = {}\n"
-            "    _tools = _perm.setdefault('tools', {})\n"
-            "    if not isinstance(_tools, dict): _tools = {}\n"
-            "    for _t in _disallow:\n"
-            "        _tools[_t] = 'deny'\n"
-            "    _perm['tools'] = _tools\n"
-            "    cfg['permission'] = _perm\n"
-            "p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "p.write_text(json.dumps(cfg, indent=2))\n"
-        )
-        # Subshell wrap is load-bearing: the caller chains this with
-        # `... && opencode run ...`. A bare heredoc can't be chained — bash
-        # requires the closer (PYEOF) alone on its line, but `&&` can't start
-        # a line. Wrapping in `(...)` puts `)` on its own line to close the
-        # heredoc and lets `) && opencode` sit on one valid line.
-        return f"(python3 - <<'PYEOF'\n{script}PYEOF\n)"
+            out = result.stdout or ""
+            if timed_out:
+                kept_stdout.append(out)
+                break
+            if turn_was_throttled(out):
+                verdict = "no progress"
+                # Discard the attempt's output: only throttle errors in it.
+                self._archive_turn_stdout(f"{turn}-throttled-{attempts}", out)
+            elif turn_ended_on_throttle(out):
+                verdict = "interrupted"
+                kept_stdout.append(out)
+                if session_id is None:
+                    session_id = self._session_id_from(out)
+                if session_id is None:
+                    break  # cannot resume; keep what we have
+            else:
+                kept_stdout.append(out)
+                break
+            if attempts > _THROTTLE_MAX_RETRIES:
+                log.warning("turn %d: provider still throttling after %d attempts — giving up on this turn",
+                            turn, attempts)
+                break
+            delay = _THROTTLE_BACKOFF_SEC[min(attempts - 1, len(_THROTTLE_BACKOFF_SEC) - 1)]
+            remaining = TRIAL_BUDGET_SEC - (time.monotonic() - self._start_time)
+            if remaining < delay + 120:
+                log.warning("turn %d: throttled but only %.0fs of trial budget left — not retrying", turn, remaining)
+                break
+            counts = classify_turn_events(out)
+            log.warning(
+                "turn %d: provider throttled (%s; %d throttle events, %d steps) — retry %d/%d in %ds",
+                turn, verdict, counts["throttle_errors"], counts["steps"], attempts, _THROTTLE_MAX_RETRIES, delay,
+            )
+            self._throttle_retries += 1
+            await asyncio.sleep(delay)
+            if verdict == "interrupted":
+                cur = self._build_resume_command(session_id, _THROTTLE_CONTINUE_MESSAGE)
+            cur.env = self._refresh_agent_env(cur.env)
+        result.stdout = "\n".join(s for s in kept_stdout if s)
+        return result, timed_out, attempts
+
+    @staticmethod
+    def _session_id_from(stdout: str) -> str | None:
+        for line in (stdout or "").split("\n"):
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                sid = json.loads(line).get("sessionID")
+            except (json.JSONDecodeError, ValueError, AttributeError):
+                continue
+            if isinstance(sid, str) and sid:
+                return sid
+        return None
+
+    # ── Bedrock credential refresh ────────────────────────────────────
+
+    def _is_bedrock_agent(self) -> bool:
+        return (self._inner.model_name or "").startswith(f"{_BEDROCK_PROVIDER}/")
+
+    def _is_openrouter_agent(self) -> bool:
+        return (self._inner.model_name or "").startswith("openrouter/")
+
+    def _is_vllm_agent(self) -> bool:
+        return (self._inner.model_name or "").startswith(f"{_VLLM_PROVIDER}/")
+
+    def _refresh_agent_env(self, env: dict[str, str] | None) -> dict[str, str]:
+        """Overlay current AWS credentials onto an exec env for Bedrock agents.
+
+        Harbor copies AWS_* from the host env once, when it builds the turn-0
+        command, and we reuse that env for every resume turn. STS credentials
+        expire, and a trial can outlive a lease, so each exec re-reads the
+        (possibly refreshed) values. No-op for every other provider.
+        """
+        env = dict(env or {})
+        if not self._is_bedrock_agent():
+            return env
+        import bedrock_creds
+        env.update(bedrock_creds.aws_env_overlay())
+        return env
 
     # ── resume command builder ────────────────────────────────────────
 
@@ -567,8 +1026,9 @@ class UserEnabledOpenCode(BaseAgent):
         escaped_message = shlex.quote(user_message)
         # Reuse the env (provider keys + OPENCODE_FAKE_VCS) the inner sets up
         # on turn 0. Harbor's create_run_agent_commands stores it on the
-        # final ExecInput; we already cached that during turn-0 exec.
-        env = getattr(self, "_inner_run_env", {}) or {}
+        # final ExecInput; we already cached that during turn-0 exec. Bedrock
+        # credentials are re-read each turn (see _refresh_agent_env).
+        env = self._refresh_agent_env(getattr(self, "_inner_run_env", {}) or {})
 
         # `--thinking` flag matches the turn-0 injection (see
         # _inject_opencode_flags): force reasoning events into the JSON
@@ -724,7 +1184,7 @@ class UserEnabledOpenCode(BaseAgent):
                     break
         return trajectory, observation
 
-    def _archive_turn_stdout(self, turn: int, stdout: str) -> None:
+    def _archive_turn_stdout(self, turn: int | str, stdout: str) -> None:
         """Persist the per-turn opencode event stream so prior turns' steps
         survive even if /logs/agent/opencode.txt is later truncated.
         Mirrors the trajectory-archive guarantee in
@@ -818,7 +1278,7 @@ class UserEnabledOpenCode(BaseAgent):
         # so downstream tooling reads ground truth instead of reconstructing it.
         prompt_record = {
             "turn": turn,
-            "tool_choice": "required",
+            "tool_choice": self._sim_user._tool_choice,
             "system_prompt": self._sim_user._sys,
             "turn_content": self._sim_user.last_turn_content,
             "messages": self._sim_user.last_messages_sent,
@@ -881,6 +1341,8 @@ class UserEnabledOpenCode(BaseAgent):
         # Turn 0: initial run via inner agent's commands.
         commands = self._inner.create_run_agent_commands(instruction)
         commands = self._inject_opencode_flags(commands)
+        for c in commands:
+            c.env = self._refresh_agent_env(c.env)
         # Remember the env from the last command (the actual `opencode run`)
         # so resume invocations get the same provider keys + OPENCODE_FAKE_VCS.
         if commands:
@@ -889,9 +1351,15 @@ class UserEnabledOpenCode(BaseAgent):
         turn0_timed_out = False
         try:
             for i, exec_input in enumerate(commands):
-                result, timed_out = await exec_with_budget(
-                    environment, exec_input, start_time=self._start_time,
-                )
+                is_run = "opencode --model=" in exec_input.command
+                if is_run:
+                    result, timed_out, _ = await self._exec_turn_with_throttle_retry(
+                        environment, exec_input, turn=0,
+                    )
+                else:
+                    result, timed_out = await exec_with_budget(
+                        environment, exec_input, start_time=self._start_time,
+                    )
                 if result.stdout:
                     self._cumulative_output.append(result.stdout)
 
@@ -993,8 +1461,8 @@ class UserEnabledOpenCode(BaseAgent):
 
             turn_timed_out = False
             try:
-                result, timed_out = await exec_with_budget(
-                    environment, resume_cmd, start_time=self._start_time,
+                result, timed_out, _ = await self._exec_turn_with_throttle_retry(
+                    environment, resume_cmd, turn=turn, session_id=session_id,
                 )
                 if result.stdout:
                     self._cumulative_output.append(result.stdout)
@@ -1032,6 +1500,13 @@ class UserEnabledOpenCode(BaseAgent):
 
         # Pull OAuth proxy log back from sandbox for offline debug
         await self._flush_proxy_log()
+        if self._throttle_retries:
+            log.warning("trial re-ran %d throttled turn(s); see opencode.txt.turn-*-throttled-* for the discarded attempts",
+                        self._throttle_retries)
+            try:
+                (self.logs_dir / "throttle_retries.txt").write_text(f"{self._throttle_retries}\n")
+            except Exception as e:
+                log.debug("throttle_retries.txt write failed: %s", e)
 
         # Post-run: populate trajectory via inner agent (parses opencode.txt
         # into ATIF; this is why we used `tee -a` rather than per-turn-only

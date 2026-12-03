@@ -56,8 +56,10 @@ from eval.user_behavior import user_metrics as kg  # taxonomy + User Correction 
 sys.path.insert(0, str(REPO_ROOT / "src"))
 try:
     from eval_infra_sentinel import classify_or_load as _classify_infra  # noqa: E402
+    from eval_infra_sentinel import egress_log_summary as _egress_summary  # noqa: E402
 except Exception:
     _classify_infra = None
+    _egress_summary = None
 
 # Correctness pass bar.
 SUCCESS_THRESHOLD = 0.85
@@ -228,13 +230,20 @@ def _trial_runtime_sec(trial_dir: Path) -> float | None:
     return float(v) if v is not None else None
 
 
-def _trial_output_tokens(trial_dir: Path) -> int | None:
-    """Output+reasoning tokens per trial, summed from the opencode event log
-    (agent/opencode.txt `step_finish` rows). None for harnesses without it."""
+def _trial_tokens(trial_dir: Path) -> dict | None:
+    """Token usage per trial, summed from the opencode event log
+    (agent/opencode.txt `step_finish` rows). None for harnesses without it.
+
+    Returns {input, cache_read, cache_write, output} where `output` is
+    output + reasoning and `input` is what the provider reported as input.
+    Providers differ on whether `input` includes cached tokens: Anthropic-style
+    accounting (Bedrock) excludes them, OpenAI/Gemini/xAI-style includes them.
+    Consumers that price the usage must apply the route's convention."""
     p = trial_dir / "agent" / "opencode.txt"
     if not p.exists():
         return None
-    tot, found = 0, False
+    tot = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0}
+    found = False
     for line in p.read_text().splitlines():
         try:
             e = json.loads(line)
@@ -242,9 +251,19 @@ def _trial_output_tokens(trial_dir: Path) -> int | None:
             continue
         if e.get("type") == "step_finish":
             u = (e.get("part") or {}).get("tokens") or {}
-            tot += (u.get("output") or 0) + (u.get("reasoning") or 0)
+            c = u.get("cache") or {}
+            tot["input"] += u.get("input") or 0
+            tot["cache_read"] += c.get("read") or 0
+            tot["cache_write"] += c.get("write") or 0
+            tot["output"] += (u.get("output") or 0) + (u.get("reasoning") or 0)
             found = True
     return tot if found else None
+
+
+def _trial_output_tokens(trial_dir: Path) -> int | None:
+    """Output+reasoning tokens per trial (see _trial_tokens)."""
+    t = _trial_tokens(trial_dir)
+    return t["output"] if t else None
 
 
 def _is_infra_failed(trial_dir: Path) -> bool:
@@ -264,13 +283,37 @@ def _effective_judge_score(trial_dir: Path, judge: dict):
       - any non-infra failure (empty/no patch, verdict_read_   → 0.0   (a fail)
         failed, unjudged)
       - otherwise                                             → judge_score
+
+    A trial still carrying ``agent/diff_polluted.flag`` (cumulative diff spanning
+    hundreds of run-generated files) is refused rather than scored: the judge
+    skips such patches, so scoring it here would silently record a 0.0 for a
+    patch nobody evaluated. Repair it first (``src/repair_polluted_patches.py``).
     """
     if _is_infra_failed(trial_dir):
         return None
+    if (trial_dir / "agent" / "diff_polluted.flag").exists():
+        raise SystemExit(
+            f"{trial_dir.name}: agent/diff_polluted.flag present — final.patch is run-generated "
+            f"pollution, not the agent's edits. Run `python src/repair_polluted_patches.py "
+            f"{trial_dir.parent}` and re-judge before aggregating."
+        )
     score = judge.get("judge_score")
     if score is None or judge.get("error") == "verdict_read_failed":
         return 0.0
     return score
+
+
+def _egress_denied(trial_dir: Path) -> int | None:
+    if _egress_summary is None:
+        return None
+    s = _egress_summary(trial_dir)
+    return None if s is None else int(s["denied"])
+
+
+def _trial_user_sim_model(trial_dir: Path) -> str | None:
+    """The user-simulator model Harbor recorded for the trial (agent kwargs)."""
+    cfg = _load_json(trial_dir / "config.json") or {}
+    return ((cfg.get("agent") or {}).get("kwargs") or {}).get("user_model_name")
 
 
 def join_trial_artefacts(job: dict) -> dict:
@@ -310,9 +353,16 @@ def join_trial_artefacts(job: dict) -> dict:
         "score_delta": judge.get("score_delta"),
         "judge_warnings": len(judge.get("schema_warnings") or []),
         "empty_patch": empty_patch,
+        # seat provenance: which models judged this trial and simulated its user
+        "judge_model": judge.get("judge_model"),
+        "coverage_model": cov.get("judge_model"),
+        "user_sim_model": _trial_user_sim_model(trial_dir),
         # trial cost
         "runtime_sec": _trial_runtime_sec(trial_dir),
         "output_tokens": _trial_output_tokens(trial_dir),
+        "tokens": _trial_tokens(trial_dir),
+        # sandbox egress (None for trials that predate enforcement); internal metric
+        "egress_denied_attempts": _egress_denied(trial_dir),
         # step 2 — intent_coverage (diagnostic)
         "overall_score": cov.get("overall_score"),
         "coverage_rate": cov.get("coverage_rate"),
@@ -388,6 +438,8 @@ def aggregate_per_task(trials_by_task: dict[str, list[dict]]) -> list[dict]:
             # trial cost (avg per trial)
             "runtime_sec_mean": _safe_mean(t.get("runtime_sec") for t in trials),
             "output_tokens_mean": _safe_mean(t.get("output_tokens") for t in trials),
+            "tokens_mean": {k: _safe_mean((t.get("tokens") or {}).get(k) for t in trials if t.get("tokens"))
+                            for k in ("input", "cache_read", "cache_write", "output")},
             # diagnostics — Intent Coverage (sim-vs-oracle) + benchmark fidelity
             "coverage_mean": _safe_mean(t.get("overall_score") for t in trials),
             "empty_patch_rate": round(empty_patch_rate, 4),
@@ -430,6 +482,8 @@ def cross_task_rollup(rows: list[dict], denom_tasks: int | None = None) -> dict:
         "user_correction_mean": m("user_correction_mean"),
         "runtime_sec_mean": m("runtime_sec_mean"),
         "output_tokens_mean": m("output_tokens_mean"),
+        "tokens_mean": {k: _safe_mean((r.get("tokens_mean") or {}).get(k) for r in rows)
+                        for k in ("input", "cache_read", "cache_write", "output")},
         # diagnostics
         "coverage_mean": m("coverage_mean"),
         "empty_patch_rate_mean": m("empty_patch_rate"),
@@ -542,8 +596,17 @@ def main() -> int:
     ap.add_argument("--skip-tag-messages", action="store_true")
     ap.add_argument("--force-tag-messages", action="store_true")
     ap.add_argument("--tag-workers", type=int, default=50)
-    ap.add_argument("--tag-model", default="gemini/gemini-3.1-pro-preview",
-                    help="LLM model for message tagging (pinned for reproducibility)")
+    ap.add_argument("--tag-model", default="bedrock/global.anthropic.claude-sonnet-5-5",
+                    help="LLM model for message tagging and intent coverage (protocol default since "
+                         "2026-10-13: Claude Sonnet 5.5 on Bedrock; earlier cohorts: "
+                         "gemini-3.1-pro-preview, recorded per verdict); a registry name is "
+                         "resolved on --tagger-backend")
+    ap.add_argument("--tagger-backend", default=None,
+                    help="bedrock | openrouter | native — backend for registry-named tagging / "
+                         "intent-coverage models (default: $SWT_TAGGER_BACKEND > $SWT_LLM_BACKEND > native)")
+    ap.add_argument("--judge-backend", default=None,
+                    help="bedrock | openrouter | native | codex — where `claude --print` gets its model "
+                         "(default: $SWT_JUDGE_BACKEND > $SWT_LLM_BACKEND > JUDGE_VIA_OR/JUDGE_VIA_CODEX > native)")
     ap.add_argument("--only-aggregate", action="store_true",
                     help="Skip all three steps and just aggregate existing verdicts")
     ap.add_argument("--force-correctness", action="store_true")
@@ -563,6 +626,26 @@ def main() -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+
+    # Per-seat backends (docs/llm_backends.md). The three steps run as
+    # subprocesses that re-read their models from argv and their backends from
+    # the environment, so resolve here and export.
+    import llm_config
+    from sandbox_config import load_dotenv as _load_dotenv
+    _load_dotenv(REPO_ROOT / ".env")
+    if args.judge_backend:
+        os.environ["SWT_JUDGE_BACKEND"] = args.judge_backend
+    tagger_backend = llm_config.seat_backend("tagger", args.tagger_backend)
+    tag_seat = llm_config.resolve_seat_model("tagger", args.tag_model, tagger_backend)
+    args.tag_model = llm_config.to_litellm_model(tag_seat.model)
+    if args.intent_coverage_model:
+        cov_seat = llm_config.resolve_seat_model("tagger", args.intent_coverage_model, tagger_backend)
+        args.intent_coverage_model = llm_config.to_litellm_model(cov_seat.model)
+    judge = llm_config.judge_model()
+    logger.info("seats: judge=%s [%s]  tagger=%s [%s]", judge.model, judge.backend, tag_seat.model, tag_seat.backend)
+    if tag_seat.backend == "bedrock" or judge.backend == "bedrock":
+        import bedrock_creds
+        bedrock_creds.ensure_fresh(strict=True)
 
     out = args.output_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -653,6 +736,12 @@ def main() -> int:
         "cohorts": sorted({j["cohort"] for j in jobs}),
         "n_trials": len(flat),
         "success_threshold": SUCCESS_THRESHOLD,
+        # which models filled the non-agent seats (distinct values across trials;
+        # one entry each unless a cohort was judged or simulated inconsistently)
+        "seat_models": {
+            k: sorted({t[k] for t in flat if t.get(k)})
+            for k in ("user_sim_model", "judge_model", "coverage_model")
+        },
         "cross_task": rollup,
         "per_task": per_task,
     }
