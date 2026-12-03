@@ -134,7 +134,20 @@ if [ -f "$DIESEL_PA" ]; then
     for impl_target in "PaymentAttemptUpdateInternal" "PaymentAttemptUpdate"; do
         BLOCK=$(extract_v2_impl "$DIESEL_PA" "$impl_target")
         if [ -n "$BLOCK" ] && echo "$BLOCK" | grep -q 'fn apply_changeset'; then
-            UNCOMMENTED=$(echo "$BLOCK" | sed 's|//.*||')
+            # extract_v2_impl returns every v2 impl whose header names the
+            # target, so BLOCK also holds untouched base impls such as
+            # `impl From<PaymentAttemptUpdate> for PaymentAttemptUpdateInternal`,
+            # whose body is `todo!()`. Score only the apply_changeset fn.
+            FN_BODY=$(echo "$BLOCK" | awk '
+                /fn[[:space:]]+apply_changeset[[:space:]]*[<(]/ {f=1; depth=0; seen=0}
+                f {
+                    print
+                    n1=gsub(/\{/,"{"); n2=gsub(/\}/,"}")
+                    if (n1>0) seen=1
+                    depth += n1 - n2
+                    if (seen && depth<=0) exit
+                }')
+            UNCOMMENTED=$(echo "$FN_BODY" | sed 's|//.*||')
             HAS_TODO=$(echo "$UNCOMMENTED" | grep -cE 'todo!\(|unimplemented!')
             HAS_PA_CTOR=$(echo "$UNCOMMENTED" | grep -cE 'PaymentAttempt[[:space:]]*\{')
             FIELD_COUNT=$(echo "$UNCOMMENTED" | grep -cE '(unwrap_or|\.or)\((source|self|update)\.')

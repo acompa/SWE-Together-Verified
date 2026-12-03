@@ -96,7 +96,9 @@ res_grouped = residual.view(N, K//gs, gs)
 max_abs = res_grouped.abs().max(dim=-1).values
 assert (max_abs <= ws.T * 7 + 1e-3).all(), 'scale bound violated'
 torch.manual_seed(1)
-r2 = torch.randn(64, 128, dtype=torch.float32)
+# pack_svdq_qweight (untouched by the task) asserts N % 128 == 0, so N=64
+# raised for every implementation.
+r2 = torch.randn(128, 128, dtype=torch.float32)
 qa, sa = quantize_residual(r2)
 qb, sb = quantize_residual(-r2)
 assert torch.allclose(sa, sb, atol=1e-5), 'symmetric scales should match'
@@ -143,14 +145,16 @@ from quantize import quantize_awq_layer
 gs = 64
 
 def unpack_canonical(qw_packed, N, K):
-    # Try both layouts: (N, K//2) flat OR (N//4, K//2) row-interleaved.
-    # We test against full-row (N, K//2) here.
+    # Canonical AWQ packing stores 8 4-bit values per int32 word, i.e.
+    # N*K/8 words laid out as (N, K//32, 4); quantize_awq_layer returns them
+    # viewed as (N//4, K//2). (The old check demanded N*K/2 words, which no
+    # 4-bit packing produces, so every candidate raised.)
     # Use reshape (not view) so non-contiguous candidate outputs from
     # deinterleave_rows don't raise; if element count is wrong we re-raise
     # so the outer per-candidate try/except can move on cleanly.
-    if qw_packed.numel() != N * (K // 2):
+    if qw_packed.numel() != N * (K // 8):
         raise RuntimeError(
-            f"unpack_canonical: element count mismatch {qw_packed.numel()} vs {N * (K // 2)}"
+            f"unpack_canonical: element count mismatch {qw_packed.numel()} vs {N * (K // 8)}"
         )
     packed_3d = qw_packed.reshape(N, K//32, 4)
     unpacked = torch.zeros((N, K//32, 32), dtype=torch.int32)
@@ -164,35 +168,28 @@ def unpack_canonical(qw_packed, N, K):
 
 def deinterleave_rows(qw, N, K):
     # If shape is (N//4, K//2), try undoing the 4-row interleave that
-    # nunchaku uses, returning to (N, K//2).
+    # nunchaku uses, returning to the canonical (N, K//8) words.
     # The exact permutation is tested by reconstruction quality below.
     # NOTE: each candidate is wrapped in try/except so a view-error on small N
     # (e.g. N=4, K=64 where Candidate A's element count mismatches the
     # (N//4, K//2) row-interleaved input) does not abort enumeration and
     # silently false-negative the gate against valid implementations.
     candidates = []
-    # Candidate A: simple reshape (no interleave) — only valid when actual
-    # shape is already (N, K//2); otherwise the element count mismatches.
+    # Candidate A: simple reshape (no interleave): the (N//4, K//2) tensor is
+    # a view of the row-major (N, K//32, 4) words.
     try:
-        candidates.append(qw.reshape(N, K//2))
+        candidates.append(qw.reshape(N, K//8))
     except Exception:
         pass
-    # Candidate B: (N//4, K//64, 4, 2, 4) -> permute (0,2,1,3,4) -> (N, K//2)
+    # Candidate B: 4 rows interleaved word-by-word: (N//4, K//8, 4) -> (N, K//8)
     try:
-        c = qw.reshape(N//4, K//64, 4, 2, 4).permute(0, 2, 1, 3, 4).contiguous().reshape(N, K//2)
+        c = qw.reshape(N//4, K//8, 4).permute(0, 2, 1).contiguous().reshape(N, K//8)
         candidates.append(c)
     except Exception:
         pass
-    # Candidate C: simple reshape via different chunking
+    # Candidate C: 4 rows interleaved per 4-word group: (N//4, K//32, 4, 4) -> (N, K//8)
     try:
-        c = qw.reshape(N//4, 4, K//2).permute(0, 1, 2).reshape(N, K//2)
-        candidates.append(c)
-    except Exception:
-        pass
-    # Candidate D: row-interleaved (N//4, K//2) treated as (N//4, 4, K//8)
-    # then reshaped to (N, K//2) via interleave-aware path
-    try:
-        c = qw.reshape(N//4, 1, K//2).expand(N//4, 4, K//2).reshape(N, K//2)
+        c = qw.reshape(N//4, K//32, 4, 4).permute(0, 2, 1, 3).contiguous().reshape(N, K//8)
         candidates.append(c)
     except Exception:
         pass
@@ -234,7 +231,7 @@ fi
 
 # ── F2P 5 (0.18): pack_awq_qweight equivalence (canonical 4-bit pack) ──
 # Independently tests pack_awq_qweight on synthetic 4-bit input.
-# Accepts either (N, K//2) flat or (N//4, K//2) row-interleaved layout.
+# Accepts the canonical (N, K//8) words or the (N//4, K//2) view of them.
 python3 - <<'PYEOF' 2>/dev/null
 import sys
 sys.path.insert(0, '/workspace')
@@ -251,26 +248,25 @@ def canonical_pack_flat(weight4):
             io = 8*g + 2*j + 1
             packed[:,:,j] |= w[:,:,ie] << (4*g)
             packed[:,:,j] |= w[:,:,io] << (16 + 4*g)
-    return packed.view(N, K//2)
+    # N*K/8 int32 words; the old .view(N, K//2) needs 4x as many and raised.
+    return packed.view(N, K//8)
 
 def matches_any_layout(actual, expected_flat, N, K):
     if actual.shape == expected_flat.shape:
         if torch.equal(actual, expected_flat):
             return True
     if actual.shape == (N//4, K//2):
-        # Try several deinterleave permutations
-        try:
-            cand = actual.reshape(N//4, K//64, 4, 2, 4).permute(0, 2, 1, 3, 4).contiguous().reshape(N, K//2)
-            if torch.equal(cand, expected_flat):
-                return True
-        except Exception:
-            pass
-        try:
-            cand = actual.reshape(N//4, 4, K//2).reshape(N, K//2)
-            if torch.equal(cand, expected_flat):
-                return True
-        except Exception:
-            pass
+        # Same words viewed as (N//4, K//2), possibly with 4 rows interleaved
+        for cand_fn in (
+            lambda a: a.reshape(N, K//8),
+            lambda a: a.reshape(N//4, K//8, 4).permute(0, 2, 1).contiguous().reshape(N, K//8),
+            lambda a: a.reshape(N//4, K//32, 4, 4).permute(0, 2, 1, 3).contiguous().reshape(N, K//8),
+        ):
+            try:
+                if torch.equal(cand_fn(actual), expected_flat):
+                    return True
+            except Exception:
+                pass
     return False
 
 ok = True

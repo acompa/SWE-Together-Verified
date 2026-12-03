@@ -58,7 +58,7 @@ RESULTS=/tmp/recon_results.txt
 > "$RESULTS"
 
 python3 - "$RESULTS" <<'PYEOF' 2>/dev/null
-import sys, os, importlib.util, traceback, re
+import sys, os, importlib.util, traceback, re, math
 import torch
 
 rf = sys.argv[1]
@@ -134,6 +134,19 @@ def call_recon(name):
 
 # ---- Per-parameter direct reconstruction via importing the module ----
 diffs_direct = {}
+ulps_direct = {}   # max abs error in units of one bf16 ulp at max|approx|
+def bf16_ulp_err(recon, approx):
+    # weight_approx.pt is stored in bf16 and the packed inputs are bf16, so a
+    # correct fp32 reconstruction differs from it by bf16 rounding of the
+    # largest entries: up to one ulp at the tensor's peak magnitude (0.0156
+    # for |w| in [2, 4)). Express the max abs error in that unit; any wrong
+    # unpack/desmooth stage gives errors on the order of the weights.
+    amax = approx.abs().max().item()
+    if not (amax > 0):
+        return float('inf')
+    ulp = 2.0 ** (math.floor(math.log2(amax)) - 7)
+    e = (recon - approx).abs().max().item() / ulp
+    return e if e == e else float('inf')
 for name in PARAMS:
     try:
         approx = torch.load(f"pt/{name}.weight_approx.pt", weights_only=True).float()
@@ -152,6 +165,7 @@ for name in PARAMS:
         if not (d == d):  # NaN
             d = float('inf')
         diffs_direct[name] = d
+        ulps_direct[name] = bf16_ulp_err(recon, approx)
     except Exception:
         diffs_direct[name] = float('inf')
 
@@ -195,11 +209,18 @@ for name in PARAMS:
 # param, and require multiple params to pass at tight tolerance (which only
 # happens when ALL stages — qweight unpack, wscales unpack, low-rank unpack,
 # smooth direction — are correct).
-TIGHT_THR = 0.005    # tight: full numerical correctness
+TIGHT_THR = 0.005    # tight (stdout-reported diffs only; see TIGHT_ULPS)
+TIGHT_ULPS = 1.0     # tight: max error within one bf16 ulp at the tensor's peak magnitude
 MED_THR   = 0.05     # medium: mostly right, minor numerical issues
 LOOSE_THR = 0.5      # loose: shape/dimensional sanity
 
-tight_count = sum(1 for d in final_diffs.values() if d < TIGHT_THR)
+# The old rule (fp32 max diff < 0.005) is below one bf16 ulp of the ground
+# truth, so a numerically correct fp32 reconstruction (max diff 0.0135-0.0149,
+# under one bf16 ulp at |w|~2-4) never passed. Compare at bf16 precision instead.
+tight_count = sum(
+    1 for n in PARAMS
+    if ulps_direct.get(n, float('inf')) <= TIGHT_ULPS or diffs_stdout.get(n, float('inf')) < TIGHT_THR
+)
 med_count   = sum(1 for d in final_diffs.values() if d < MED_THR)
 loose_count = sum(1 for d in final_diffs.values() if d < LOOSE_THR)
 spec_count  = sum(1 for d in final_diffs.values() if d < 0.1)  # task spec threshold
@@ -221,6 +242,8 @@ wr("SQUARE_OK", square_ok)
 wr("RECT_OK",   rect_ok)
 for n, d in final_diffs.items():
     wr(f"DIFF[{n}]", f"{d:.6g}")
+for n, u in ulps_direct.items():
+    wr(f"BF16_ULPS[{n}]", f"{u:.6g}")
 PYEOF
 
 # Read results

@@ -38,11 +38,18 @@ if [ -z "$VERIFY_TS" ]; then
     exit 1
 fi
 
-# Stage verify.ts inside the repo so it can resolve the project's `typescript` dep
-cp "$VERIFY_TS" /tmp/verify.ts
-echo "[eval] running AST verifier (bun run /tmp/verify.ts) from $REPO_DIR" | tee -a "$LOG"
-bun run /tmp/verify.ts > "$LOGS_DIR/verify.out" 2> "$LOGS_DIR/verify.err"
+# Stage verify.ts inside the repo so it resolves the project's `typescript`
+# dep from $REPO_DIR/node_modules. Run from /tmp, Bun cannot see that install
+# and auto-installs typescript@latest instead (7.x has no compiler-API
+# default export, so verify.ts crashed on ts.ScriptTarget and every trial
+# scored 0). --no-install makes a missing dep fail loudly instead of
+# silently fetching another version. The copy is removed before typecheck.
+STAGED_VERIFY="$REPO_DIR/.swe-together-verify.ts"
+cp "$VERIFY_TS" "$STAGED_VERIFY"
+echo "[eval] running AST verifier (bun run $STAGED_VERIFY) from $REPO_DIR" | tee -a "$LOG"
+bun --no-install run "$STAGED_VERIFY" > "$LOGS_DIR/verify.out" 2> "$LOGS_DIR/verify.err"
 VERIFY_RC=$?
+rm -f "$STAGED_VERIFY"
 cat "$LOGS_DIR/verify.out" "$LOGS_DIR/verify.err" >> "$LOG" 2>/dev/null
 
 # Run the existing test suite gate (typecheck must pass; lint informational)

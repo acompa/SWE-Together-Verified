@@ -168,7 +168,7 @@ v_s1=0
 
 cd "$REPO_DIR"
 pytest tests/ -x -q --tb=short 2>&1 | tee /logs/verifier/pytest.log
-pytest_rc=$?
+pytest_rc=${PIPESTATUS[0]}  # pytest's exit code, not tee's
 if [ "$pytest_rc" = "0" ]; then
     v_s1=1
 fi

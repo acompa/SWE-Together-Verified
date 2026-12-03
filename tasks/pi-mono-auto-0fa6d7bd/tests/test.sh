@@ -213,10 +213,13 @@ node -e "
 const fs = require('fs');
 const cur = fs.readFileSync('$TOOL_EXEC','utf8');
 const base = fs.readFileSync('$BASE_TE','utf8');
-// look for a setInterval(..., 1000) and a clearInterval
-const hasSet = /setInterval\s*\([^)]*,\s*1000\b/.test(cur);
+// look for a setInterval(..., 1000) and a clearInterval. The callback may be
+// an arrow function, so the args can contain parens: '[^)]*' could not get
+// past the ')' in '() => {', so allow any text up to ', 1000)'.
+const SET_1000 = /setInterval\s*\([\s\S]{0,800}?,\s*1000\s*\)/;
+const hasSet = SET_1000.test(cur);
 const hasClear = /clearInterval\s*\(/.test(cur);
-const baseHadSet = /setInterval\s*\([^)]*,\s*1000\b/.test(base);
+const baseHadSet = SET_1000.test(base);
 process.exit((hasSet && hasClear && !baseHadSet) ? 0 : 1);
 " 2>/dev/null
 F2P4=$?
@@ -237,49 +240,93 @@ fi
 # verify the format uses .toFixed(1) and labels Elapsed/Took.
 # ============================================================
 echo "=== F2P 5 (0.16): timing rendered AT BOTTOM with .toFixed(1) format ==="
-node -e "
+TOOL_EXEC="$TOOL_EXEC" node - <<'JS' 2>/dev/null
 const fs = require('fs');
-const src = fs.readFileSync('$TOOL_EXEC','utf8');
+const src = fs.readFileSync(process.env.TOOL_EXEC, 'utf8');
 
 // 1) Format: must use toFixed(1) for one decimal precision.
 const hasOneDecimal = /toFixed\s*\(\s*1\s*\)/.test(src);
 
-// 2) Timing labels with surrounding context indicating muted/footer style.
-const hasElapsed = /[\"\`']Elapsed[\"\`' ]/.test(src);
-const hasTook    = /[\"\`']Took[\"\`' ]/.test(src);
+// 2) Timing labels.
+const hasElapsed = /["`']Elapsed["`' ]/.test(src);
+const hasTook    = /["`']Took["`' ]/.test(src);
 
-// 3) Bottom placement heuristic: find the LAST addChild( ... ) call inside
-//    the bash rendering path that adds the timing Text.
-//    We do this by checking that an addChild emitting Elapsed/Took text
-//    exists, and that it is positioned after some marker indicating the
-//    output content has already been added (e.g. result/content added,
-//    truncation/warning handling, or after the resultRenderer call).
-const lower = src;
-// Find indices of key markers
-const idxResultRender = (() => {
-  const m = lower.match(/resultRenderer\s*\(/);
-  return m ? m.index : -1;
-})();
-const idxTimingAdd = (() => {
-  // a Text(...) construction containing Elapsed or Took followed somewhere by addChild
-  // We search for the construction site of the timing text.
-  const m = lower.match(/[\`\"'][^\`\"']*\\\$\{[^}]*(?:Elapsed|Took|label)[^}]*\}[^\`\"']*[\`\"']/);
-  if (m) return m.index;
-  // Fallback: find first occurrence of the literal 'Elapsed' string
-  const m2 = lower.match(/Elapsed/);
-  return m2 ? m2.index : -1;
-})();
+// Index just past the bracket that closes the one opened at src[open].
+function closeOf(text, open, o, c) {
+  let i = open + 1, depth = 1;
+  while (i < text.length && depth > 0) {
+    if (text[i] === o) depth++; else if (text[i] === c) depth--;
+    i++;
+  }
+  return i;
+}
 
-// The timing text must appear AFTER the resultRenderer/output handling
-// (i.e. its index in the source is greater).
-const bottomOrder = (idxResultRender !== -1 && idxTimingAdd !== -1 && idxTimingAdd > idxResultRender);
+// 3) Bottom placement. At this base bash output is rendered by
+//    renderBashContent(). The last addChild in that method must be the
+//    timing line: the code from the end of the previous addChild to its
+//    closing paren must contain an "Elapsed"/"Took" literal, use a variable
+//    the method assigns from one, or call a this.<method>() or module-level
+//    function whose body contains one. A this.<method>() called after that
+//    last addChild also counts when its own body adds a child with the label
+//    (a footer method). This keys on the label text, not on identifier names
+//    or on where the label is declared.
+const LIT = /["'`](?:Elapsed|Took)\b/;
+function methodBody(name) {
+  const m = src.match(new RegExp('\\n\\s*(?:private\\s+|protected\\s+|public\\s+)?' + name + '\\s*\\([^)]*\\)[^{;]*\\{'));
+  return m ? src.slice(m.index, closeOf(src, m.index + m[0].length - 1, '{', '}')) : null;
+}
+function functionBody(name) {
+  const m = src.match(new RegExp('\\bfunction\\s+' + name + '\\s*\\([^)]*\\)[^{;]*\\{'));
+  return m ? src.slice(m.index, closeOf(src, m.index + m[0].length - 1, '{', '}')) : null;
+}
+let idxResultRender = -1, idxTimingAdd = -1, bottomOrder = false;
+const body = methodBody('renderBashContent');
+if (body !== null) {
+  const bodyStart = src.indexOf(body);
+  const adds = [];
+  const re = /addChild\s*\(/g;
+  let a;
+  while ((a = re.exec(body)) !== null) {
+    adds.push({ start: a.index, end: closeOf(body, a.index + a[0].length - 1, '(', ')') });
+  }
+  const last = adds[adds.length - 1];
+  if (last) {
+    const prev = adds[adds.length - 2];
+    const seg = body.slice(prev ? prev.end : 0, last.end);
+    const ids = [...body.matchAll(/(?:const|let|var)\s+(\w+)\s*=[^;]*["'`](?:Elapsed|Took)\b/g)].map((m) => m[1]);
+    const calls = [...seg.matchAll(/this\.(\w+)\s*\(/g)].map((m) => m[1]);
+    idxTimingAdd = bodyStart + last.start;
+    if (prev) idxResultRender = bodyStart + prev.start;
+    // A helper that only builds the label text; one that adds its own child
+    // is not the source of the last addChild's text.
+    const labelSource = (b) => b !== null && LIT.test(b) && !/addChild\s*\(/.test(b);
+    const bare = [...seg.matchAll(/(?<![\w.$])([A-Za-z_$][\w$]*)\s*\(/g)].map((m) => m[1]);
+    const footer = [...body.slice(last.end).matchAll(/this\.(\w+)\s*\(/g)].map((m) => m[1]);
+    bottomOrder = LIT.test(seg)
+      || ids.some((id) => new RegExp('\\b' + id + '\\b').test(seg))
+      || calls.some((n) => n !== 'renderBashContent' && labelSource(methodBody(n)))
+      || bare.some((n) => labelSource(functionBody(n)))
+      || footer.some((n) => {
+        const b = n !== 'renderBashContent' ? methodBody(n) : null;
+        return b !== null && /addChild\s*\(/.test(b) && LIT.test(b);
+      });
+  }
+} else {
+  // Later layouts render results through resultRenderer(): the timing text
+  // must come after that call.
+  const r = src.match(/resultRenderer\s*\(/);
+  const t = src.match(/["`'](?:Elapsed|Took)\b/);
+  idxResultRender = r ? r.index : -1;
+  idxTimingAdd = t ? t.index : -1;
+  bottomOrder = idxResultRender !== -1 && idxTimingAdd > idxResultRender;
+}
 
 const ok = hasOneDecimal && hasElapsed && hasTook && bottomOrder;
 if (!ok) {
   console.error(JSON.stringify({ hasOneDecimal, hasElapsed, hasTook, idxResultRender, idxTimingAdd, bottomOrder }));
 }
 process.exit(ok ? 0 : 1);
-" 2>/dev/null
+JS
 F2P5=$?
 if [ $F2P5 -eq 0 ]; then
   add_reward 0.16

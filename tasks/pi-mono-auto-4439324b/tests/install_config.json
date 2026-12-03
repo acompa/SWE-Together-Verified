@@ -5,7 +5,7 @@
   "test_cmd": "bun x vitest run --reporter=verbose 2>&1",
   "repo_dir": "/workspace/pi-mono",
   "FAIL_TO_PASS": [
-    "hashes foreign Copilot tool item IDs into a bounded Codex-safe fc_<hash> shape"
+    "packages/ai/test/openai-responses-foreign-toolcall-id.test.ts > OpenAI Responses foreign tool call ID normalization > hashes foreign Copilot tool item IDs into a bounded Codex-safe fc_<hash> shape"
   ],
   "PASS_TO_PASS": [],
   "_upgraded_from_legacy": true,

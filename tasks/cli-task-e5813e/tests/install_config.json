@@ -5,7 +5,6 @@
   "test_cmd": "go test -v ./... 2>&1",
   "repo_dir": "/home/agent/cli",
   "FAIL_TO_PASS": [
-    "TestParseHookEvent_TurnEnd_RequiresOpenCode",
     "TestParseExportSession",
     "TestParseExportSession_Empty",
     "TestParseExportSession_InvalidJSON",

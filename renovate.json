@@ -1,0 +1,13 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["local>Not-Diamond/ai-infrastructure"],
+  "description": "tasks/ pins each benchmark task's environment and external/ is vendored harbor; updating either changes the benchmark.",
+  "ignorePaths": ["**/node_modules/**", "tasks/**", "external/**"],
+  "packageRules": [
+    {
+      "description": "harbor is vendored under external/ and updated by hand.",
+      "matchDepNames": ["harbor"],
+      "enabled": false
+    }
+  ]
+}

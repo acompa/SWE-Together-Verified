@@ -504,9 +504,15 @@ else
 fi
 
 #################################################################
-# F2P 6 [0.10]: Local layer uses local RoPE (freqs_cis[0]),
-# global layer uses global RoPE (freqs_cis[1]).
-# We probe by giving distinguishable freqs per index and reading rotated q.
+# F2P 6 [0.10]: Sliding (local) layers use the theta=10000 RoPE, global
+# layers the theta=1000000 RoPE (HF Gemma-3: rope_local_base_freq=10000,
+# rope_theta=1e6). Any routing shape is accepted: reordering
+# config.rope_theta, or swapping which freqs_cis index each branch reads.
+# Method: build freqs_cis from the config's own rope_theta list, run each
+# block, and compare the rotated q it hands to attention with the q it
+# produces when both freqs_cis entries are the theta=1e4 (or 1e6) freqs.
+# Block weights are seeded: RMSNorm weights come from torch.empty, so the
+# old version of this gate read uninitialised memory (nan / 1e33 values).
 #################################################################
 T6=$(python3 << 'PYEOF'
 exec(open("/tmp/mock_setup.py").read())
@@ -515,6 +521,9 @@ if not LOAD_OK:
 import torch
 Cfg = ns["Gemma3_4B_Config"]
 Block = ns["TransformerBlockGemma2"]
+precompute = ns.get("precompute_freqs_cis")
+if precompute is None:
+    print("FAIL: precompute_freqs_cis missing"); raise SystemExit
 config = Cfg()
 try:
     config.sliding_attention = [4, 4, 4, 4, 4, False]
@@ -525,28 +534,36 @@ seq_len = 6
 hidden = config.hidden_size
 head_dim = getattr(config, "head_dim", 128)
 
+torch.manual_seed(0)
 try:
     block_local = Block(config, index=0, device="cpu", dtype=torch.float32)
     block_global = Block(config, index=5, device="cpu", dtype=torch.float32)
 except Exception as e:
     print(f"FAIL: {e}"); raise SystemExit
+with torch.no_grad():
+    for blk in (block_local, block_global):
+        for prm in blk.parameters():
+            prm.normal_(0.0, 0.02)
 
 x = torch.randn(1, seq_len, hidden, dtype=torch.float32)
+pos = torch.arange(0, seq_len).unsqueeze(0)
 
-# Use very distinct freqs: freqs_cis[0]=(zeros,zeros) so cos=0,sin=0 means rotated q = 0
-# freqs_cis[1]=(ones,zeros) means rotated q = q (cos=1,sin=0 -> identity)
-zeros_cs = (torch.zeros(seq_len, head_dim), torch.zeros(seq_len, head_dim))
-ones_cs = (torch.ones(seq_len, head_dim), torch.zeros(seq_len, head_dim))
-freqs_cis = [zeros_cs, ones_cs]
+def freqs_for(theta):
+    # rope_scale is left out on purpose: this gate is about theta routing.
+    return precompute(head_dim, pos, theta)
 
-oa = ns["optimized_attention_for_device"]("cpu")
+try:
+    cfg_thetas = list(config.rope_theta)
+    if sorted(float(t) for t in cfg_thetas) != [10000.0, 1000000.0]:
+        print(f"FAIL: rope_theta={cfg_thetas} (expected 1e4 and 1e6)"); raise SystemExit
+    freqs_cfg = precompute(head_dim, pos, cfg_thetas)
+    f_local = freqs_for(10000.0)
+    f_global = freqs_for(1000000.0)
+except SystemExit:
+    raise
+except Exception as e:
+    print(f"FAIL: freqs: {e}"); raise SystemExit
 
-# Local layer: should use freqs_cis[0] = zeros => q after rope ~ 0 => attention scores all equal
-captured_masks.clear()
-captured_q_shapes.clear()
-captured_call_count[0] = 0
-
-# Capture q values too — extend mock
 import torch as _t
 q_capture = []
 def capture_fn(q, k2, v, heads, mask=None, skip_reshape=False):
@@ -560,31 +577,31 @@ def capture_fn(q, k2, v, heads, mask=None, skip_reshape=False):
         return out.transpose(1,2).reshape(q.shape[0], q.shape[2], -1)
     return out
 
-try:
-    _ = block_local(x, attention_mask=None, freqs_cis=freqs_cis, optimized_attention=capture_fn)
-except Exception as e:
-    print(f"FAIL local fwd: {e}"); raise SystemExit
+def rotated_q(block, freqs_cis):
+    q_capture.clear()
+    with torch.no_grad():
+        block(x, attention_mask=None, freqs_cis=freqs_cis, optimized_attention=capture_fn)
+    if not q_capture:
+        raise RuntimeError("no q captured")
+    return q_capture[-1]
 
-if not q_capture:
-    print("FAIL: no q captured local"); raise SystemExit
-q_local = q_capture[-1]
-local_mag = q_local.abs().mean().item()
+def close(a, b):
+    return a.shape == b.shape and torch.allclose(a, b, rtol=1e-4, atol=1e-5)
 
-q_capture.clear()
-try:
-    _ = block_global(x, attention_mask=None, freqs_cis=freqs_cis, optimized_attention=capture_fn)
-except Exception as e:
-    print(f"FAIL global fwd: {e}"); raise SystemExit
-
-if not q_capture:
-    print("FAIL: no q captured global"); raise SystemExit
-q_global = q_capture[-1]
-global_mag = q_global.abs().mean().item()
-
-# With freqs_local=zeros and freqs_global=ones, local rotated q should be much smaller magnitude
-# than global rotated q.
-if not (local_mag < global_mag * 0.5):
-    print(f"FAIL rope select: local_mag={local_mag} global_mag={global_mag}"); raise SystemExit
+results = {}
+for label, block, want in (("local", block_local, "1e4"), ("global", block_global, "1e6")):
+    try:
+        q_act = rotated_q(block, freqs_cfg)
+        q_1e4 = rotated_q(block, [f_local, f_local])
+        q_1e6 = rotated_q(block, [f_global, f_global])
+    except Exception as e:
+        print(f"FAIL {label} fwd: {e}"); raise SystemExit
+    if close(q_1e4, q_1e6):
+        print(f"FAIL {label}: theta=1e4 and 1e6 give the same q (probe inconclusive)"); raise SystemExit
+    got = "1e4" if close(q_act, q_1e4) else ("1e6" if close(q_act, q_1e6) else "neither")
+    results[label] = got
+    if got != want:
+        print(f"FAIL rope select: {label} layer uses theta={got}, want {want}"); raise SystemExit
 
 print("PASS")
 PYEOF

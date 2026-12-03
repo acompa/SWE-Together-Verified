@@ -136,7 +136,11 @@ fi
 router_reexport_found=0
 # Search router crate for a use/pub-use referencing hyperswitch_connectors::connectors::stripe
 if [ -d "$ROUTER/src" ]; then
-    if grep -rEn 'hyperswitch_connectors::connectors[^;]*stripe' "$ROUTER/src" 2>/dev/null | grep -qE '(pub[[:space:]]+use|^[^/]*use)[[:space:]]'; then
+    # -z reads each file as one record, so a rustfmt'd multi-line block
+    # (`pub use hyperswitch_connectors::connectors::{\n    ...,\n    stripe, stripe::Stripe,\n};`)
+    # matches as well as a single-line `use`. A line-based grep only saw the
+    # `...::connectors::{` line, which does not contain "stripe".
+    if grep -rlPzq --include='*.rs' '\buse\s+hyperswitch_connectors::connectors::(?:stripe\b|\{[^;]*\bstripe\b)' "$ROUTER/src" 2>/dev/null; then
         router_reexport_found=1
     fi
 fi
