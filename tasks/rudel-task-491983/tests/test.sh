@@ -284,6 +284,10 @@ else
             reward=$(python3 -c "print(float('$reward') + float('$w'))")
         fi
     done
+    # The WEIGHTS above sum to 0.80 and there is no inner reward, so normalise
+    # to sum to 1.0 (relative weights unchanged); all gates passing scores 1.0.
+    total_w=$(python3 -c "print(${WEIGHTS[avgOrNull_in_details]:-0} + ${WEIGHTS[zero_sessions_null_check]:-0} + ${WEIGHTS[git_remote_nav_fallback]:-0} + ${WEIGHTS[func_details_exists]:-0})")
+    reward=$(python3 -c "print(round(float('$reward') / float('$total_w'), 6))")
 fi
 
 echo "$reward" > "$REWARD_FILE"

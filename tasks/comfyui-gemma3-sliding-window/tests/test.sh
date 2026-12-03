@@ -596,6 +596,9 @@ else
     echo "F2P6 FAIL: $T6"
 fi
 
+# The F2P weights above sum to 0.90, so normalise to sum to 1.0 (relative
+# weights unchanged); all gates passing scores 1.0.
+REWARD=$(awk "BEGIN{printf \"%.4f\", $REWARD / 0.90}")
 echo "FINAL REWARD: $REWARD"
 echo "$REWARD" > "$RESULT_FILE"
 # ---- v043 P2P_REGRESSION enforcement (manual) ----

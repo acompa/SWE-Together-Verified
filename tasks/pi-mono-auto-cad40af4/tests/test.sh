@@ -18,16 +18,23 @@ finish() {
     exit 0
 }
 
+# Each add_reward/fail_reward call records its verdict in call order
+# (F2P 1..8), so the gates section can emit them under the IDs the reward
+# tail's WEIGHTS name.
+INNER_VERDICTS=()
+
 add_reward() {
     local weight="$1"
     local name="$2"
     REWARD=$(awk -v r="$REWARD" -v w="$weight" 'BEGIN { printf "%.4f", r + w }')
+    INNER_VERDICTS+=(true)
     echo "PASS [$weight]: $name"
 }
 
 fail_reward() {
     local weight="$1"
     local name="$2"
+    INNER_VERDICTS+=(false)
     echo "FAIL [$weight]: $name"
 }
 
@@ -381,6 +388,17 @@ cat "$REWARD_FILE"
 mkdir -p /logs/verifier
 GATES_FILE="/logs/verifier/gates.json"
 : > "$GATES_FILE"
+
+# Emit the eight inner F2P gates (in F2P 1..8 order) under the IDs the reward
+# tail's WEIGHTS name. Without these lines the tail never sees them and
+# discards the inner score.
+INNER_IDS=(f2p_behavioral_content_below f2p_behavioral_blank_continuation \
+    f2p_regression_empty_editor f2p_regression_blank_below \
+    f2p_regression_mid_content f2p_regression_later_line \
+    f2p_changelog f2p_structural_diagnostic)
+for i in "${!INNER_IDS[@]}"; do
+    echo "{\"id\": \"${INNER_IDS[$i]}\", \"passed\": ${INNER_VERDICTS[$i]:-false}, \"detail\": \"inner F2P $((i + 1))\"}" >> "$GATES_FILE"
+done
 
 # F2P upstream gate 1: CHANGELOG [Unreleased] has ### Fixed entry for #904
 echo "--- upstream gate: f2p_upstream_changelog_904 ---"

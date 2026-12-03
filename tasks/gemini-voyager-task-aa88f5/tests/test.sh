@@ -107,6 +107,10 @@ WEIGHTS = {
     "F2P_FILE_ELEMENTS_LIGHT":  0.10,
     "F2P_MENU_ITEM_FLEX":       0.10,
 }
+# The weights above sum to 0.80 and there is no inner reward, so normalise
+# them to sum to 1.0 (relative weights unchanged); all gates passing scores 1.0.
+_total_w = sum(WEIGHTS.values())
+WEIGHTS = {gid: w / _total_w for gid, w in WEIGHTS.items()}
 
 # Weighted-replace reward formula (per CLAUDE.md). P2P_REGRESSION is
 # informational only — never zeros the reward.
