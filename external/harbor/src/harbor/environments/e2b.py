@@ -1,4 +1,6 @@
+import math
 import os
+import time
 from pathlib import Path, PurePosixPath
 
 from dirhash import dirhash
@@ -12,6 +14,11 @@ from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.models.environment_type import EnvironmentType
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.paths import EnvironmentPaths, TrialPaths
+
+# 5400s = 90 min: longer than any agent_timeout (max 3600) + verifier margin,
+# but auto-expires soon after to prevent orphan leaks when our process dies
+# before calling sandbox.kill(). Longer verifiers extend it (ensure_lifetime).
+_SANDBOX_LIFETIME_SEC = 5_400
 
 
 class E2BEnvironment(BaseEnvironment):
@@ -50,6 +57,7 @@ class E2BEnvironment(BaseEnvironment):
         )
 
         self._sandbox: AsyncSandbox | None = None
+        self._sandbox_deadline = 0.0
         # Permanent fix for shichaopei alias collision: prefix our team aliases
         # with HARBOR_TEAM_PREFIX so they live in a private namespace no other
         # E2B team can squat on. Default "tb" so any entry point (`harbor run`
@@ -131,15 +139,29 @@ class E2BEnvironment(BaseEnvironment):
             "session_id": self.session_id,
         }
 
-        # 5400s = 90 min: longer than any agent_timeout (max 3600) + verifier
-        # margin, but auto-expires soon after to prevent orphan leaks when our
-        # process dies before calling sandbox.kill().
         self._sandbox = await AsyncSandbox.create(
             template=self._template_name,
             metadata=metadata,
-            timeout=5_400,
+            timeout=_SANDBOX_LIFETIME_SEC,
             allow_internet_access=self.task_env_config.allow_internet,
         )
+        self._sandbox_deadline = time.monotonic() + _SANDBOX_LIFETIME_SEC
+
+    @retry(
+        stop=stop_after_attempt(2),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        reraise=True,
+    )
+    async def ensure_lifetime(self, seconds: float) -> None:
+        # Tasks with a long verifier (e.g. 7200 s) can outlive the creation
+        # lifetime; extend it, never shorten it.
+        if not self._sandbox:
+            return
+        wanted = time.monotonic() + seconds
+        if wanted <= self._sandbox_deadline:
+            return
+        await self._sandbox.set_timeout(math.ceil(seconds))
+        self._sandbox_deadline = wanted
 
     async def _does_template_exist(self) -> bool:
         return await AsyncTemplate.alias_exists(self._template_name)

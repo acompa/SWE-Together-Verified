@@ -1,0 +1,77 @@
+# Shared golangci-lint config for every Not Diamond repo. Edit this file only in
+# Not-Diamond/ai-infrastructure (.github/lint/golangci.yml). Each repo holds an exact copy
+# at .golangci.yml in its root; the ci action's lint-config check fails when the
+# copy differs. golangci-lint has no `extends`, so there is no repo layer.
+version: "2"
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    # resource leaks
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    # requests without a context ignore cancellation
+    - noctx
+    - fatcontext
+    # errors and nil
+    - errorlint
+    - nilerr
+    - nilnil
+    - nilnesserr
+    - gosec
+    - exhaustive
+    # current idioms; mostly autofixable
+    - copyloopvar
+    - intrange
+    - modernize
+    - perfsprint
+    - unconvert
+    - usestdlibvars
+    - misspell
+    - unparam
+    - testifylint
+    - revive
+    # every //nolint names a linter and says why
+    - nolintlint
+  settings:
+    errcheck:
+      check-type-assertions: true
+    govet:
+      enable-all: true
+      disable: [fieldalignment]
+    exhaustive:
+      default-signifies-exhaustive: true
+    gosec:
+      excludes: [G104] # errcheck covers it
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules: # an explicit list, so the doc-comment rules stay off
+        - name: context-as-argument
+        - name: early-return
+        - name: indent-error-flow
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: error-strings
+        - name: errorf
+        - name: var-naming
+  exclusions:
+    warn-unused: true
+    presets: [comments, std-error-handling, common-false-positives]
+    rules:
+      - path: _test\.go
+        linters: [gosec, noctx, bodyclose, errcheck, unparam]
+
+formatters:
+  # goimports also adds the imports that perfsprint's fixes need.
+  enable: [gofumpt, goimports]
+  settings:
+    goimports:
+      local-prefixes: [github.com/notdiamond]
+
+issues:
+  # Report everything at once, so an agent doesn't fix them in rounds.
+  max-issues-per-linter: 0
+  max-same-issues: 0

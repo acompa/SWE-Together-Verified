@@ -57,6 +57,8 @@ Trials (and the judge) run inside containers of the task images. Set `SWT_SANDBO
 All task images are pulled from `ghcr.io/togetherbench/*` (public). Details, including the Slurm
 launcher for `enroot`, are in [docs/sandboxes.md](docs/sandboxes.md).
 
+The `hyperswitch-*` and `pi-mono-*` tasks pin no prebuilt image: their `environment/Dockerfile` adds verifier fixes on top of the published image, so the sandbox provider builds it on first use (for these tasks the Hugging Face row's `docker_image` is the base, not the final environment).
+
 ### 3. Launch run
 
 The launcher reads a plan and drives both stages. It is **dry-run by default** — it prints the commands; add `--execute` to actually run.

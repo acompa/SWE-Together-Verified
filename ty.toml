@@ -1,0 +1,7 @@
+# Shared ty settings for every Not Diamond repo. Edit this file only in
+# Not-Diamond/ai-infrastructure (.github/lint/ty.toml). Each repo holds an exact copy at
+# ty.toml in its root; the ci action's lint-config check fails when the copy
+# differs. ty has no `extends`, and ty.toml overrides pyproject.toml's
+# [tool.ty], so pass repo-specific settings on the command line (`--python`).
+[terminal]
+error-on-warning = true # agents ignore warnings
