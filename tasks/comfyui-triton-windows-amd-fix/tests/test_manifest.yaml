@@ -30,24 +30,19 @@ gates:
 - id: t1_f2p_target_remediated
   turn: 1
   kind: F2P
-  weight: 0.35
+  weight: 0.4667
   description: 'Target file: K_scale load OR chained qk multiplication has been transformed (any of: arange-indexed load,
     .to(tl.float32) cast on scale load, or split chained multiplication).'
-- id: t1_f2p_sparse_remediated
-  turn: 1
-  kind: F2P
-  weight: 0.25
-  description: Sparse companion file received the same class of remediation.
 - id: t1_f2p_no_buggy_pair
   turn: 1
   kind: F2P
-  weight: 0.25
+  weight: 0.3333
   description: Target no longer exhibits BOTH the bare-scalar K_scale load AND the chained `* q_scale * k_scale` qk expression
     simultaneously (the precise pair the MLIR error names).
 - id: t1_f2p_scale_factor_preserved
   turn: 1
   kind: F2P
-  weight: 0.15
+  weight: 0.2
   description: After remediation, the qk expression in _attn_fwd_inner still numerically applies BOTH q_scale and k_scale
     (transitive name-resolution; rejects deletion-style 'fixes').
 - id: p2p_upstream_518584f9

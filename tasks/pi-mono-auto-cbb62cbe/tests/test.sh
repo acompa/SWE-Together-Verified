@@ -344,7 +344,9 @@ function evalPred(exprStr, model) {
 const expr = process.argv[2];
 const cases = [
   { name: "opencode+kimi-k2.5", model: { provider: "opencode", id: "kimi-k2.5" }, expect: true },
-  { name: "opencode+kimi-k2", model: { provider: "opencode", id: "kimi-k2" }, expect: true },
+  // MLE-84 (group C): was expect:true. The user asked for the easter egg "when a
+  // user selects opencode provider and kimi k2.5"; plain kimi-k2 is out of scope.
+  { name: "opencode+kimi-k2", model: { provider: "opencode", id: "kimi-k2" }, expect: false },
   { name: "anthropic+claude", model: { provider: "anthropic", id: "claude-sonnet-4" }, expect: false },
   { name: "openai+gpt4", model: { provider: "openai", id: "gpt-4o" }, expect: false },
   { name: "opencode+gpt", model: { provider: "opencode", id: "gpt-5" }, expect: false },

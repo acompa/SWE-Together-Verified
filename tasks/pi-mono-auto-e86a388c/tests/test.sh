@@ -234,7 +234,7 @@ OUT1=$(run_test /tmp/pitest/diff_model.ts)
 echo "$OUT1" | tail -5
 if echo "$OUT1" | grep -q "RESULT=PASS"; then
     echo "PASS F2P1"
-    add_reward 0.21
+    add_reward 0.60
 else
     echo "FAIL F2P1"
 fi
@@ -305,150 +305,21 @@ OUT2=$(run_test /tmp/pitest/no_orphan.ts)
 echo "$OUT2" | tail -5
 if echo "$OUT2" | grep -q "RESULT=PASS"; then
     echo "PASS F2P2"
-    add_reward 0.14
+    add_reward 0.40
 else
     echo "FAIL F2P2"
 fi
 
 # ═══════════════════════════════════════════════════════════════
-# F2P 3 [0.20] — Reasoning-only assistant turn (no following tool/text)
-# Should NOT emit a dangling reasoning item by itself (or if it does,
-# must be followed by function_call/message). The simple bar: convert
-# does NOT produce a reasoning item that ends the run with no follower.
+# F2P 3 (lonely reasoning dropped) and F2P 4 (cross-provider strips fc_)
+# removed (MLE-84, group C scope change). The session's final fix, which the
+# user steered to in T16-T22 after reverting the earlier approach ("there is
+# not fix anymore, i reverted the full file. our fix was bad"), is the
+# same-provider different-model fc_ handoff fix (upstream d327b9c7). Neither
+# gate tests that fix: F2P 3 is reasoning-pairing hardening and F2P 4's
+# "existing behavior" claim is false at this base (normalizeToolCallId keeps
+# fc_xprov). The remaining inner gates are renormalised: F2P1 0.60, F2P2 0.40.
 # ═══════════════════════════════════════════════════════════════
-echo ""
-echo "--- F2P 3 [0.20]: reasoning without paired follower is dropped ---"
-
-cat > /tmp/pitest/lonely_reasoning.ts << 'LONELY'
-import { loadConvert } from "/tmp/pitest/harness.ts";
-const convert = await loadConvert();
-
-const model = {
-    id: "gpt-5-codex", name: "gpt-5-codex", provider: "openai",
-    api: "openai-responses" as const, input: ["text"], reasoning: true,
-    baseUrl: "https://api.openai.com/v1", headers: {},
-} as any;
-
-// Assistant turn with ONLY a thinking block (no text, no toolCall) that
-// stopped early. The reasoning item has no paired follower → must be dropped.
-const context = {
-    messages: [
-        { role: "user" as const, content: "Hi", timestamp: Date.now() },
-        {
-            role: "assistant" as const,
-            content: [
-                { type: "thinking" as const, thinking: "ponder",
-                  thinkingSignature: JSON.stringify({ type: "reasoning", id: "rs_lonely", summary: [{ type: "summary_text", text: "ponder" }] }) },
-            ],
-            model: "gpt-5-codex", provider: "openai", api: "openai-responses" as const,
-            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-            stopReason: "stop" as const, timestamp: Date.now(),
-        },
-        { role: "user" as const, content: "you there?", timestamp: Date.now() },
-    ],
-};
-
-try {
-    const result = convert(model, context);
-
-    // Walk the array — for every reasoning item, the NEXT item must be
-    // a function_call or a message (assistant text). If the run ends
-    // with a reasoning item, that's the bug (or a reasoning item is
-    // followed only by a user-role message).
-    let hasUnpairedReasoning = false;
-    for (let i = 0; i < result.length; i++) {
-        const item: any = result[i];
-        if (item.type === "reasoning") {
-            const next = result[i + 1];
-            if (!next) {
-                hasUnpairedReasoning = true;
-                break;
-            }
-            const okNext =
-                next.type === "function_call" ||
-                (next.type === "message" && next.role === "assistant");
-            if (!okNext) {
-                hasUnpairedReasoning = true;
-                break;
-            }
-        }
-    }
-
-    const ok = !hasUnpairedReasoning;
-    console.log(`RESULT=${ok ? "PASS" : "FAIL"} hasUnpaired=${hasUnpairedReasoning} items=${result.length}`);
-} catch (e: any) {
-    console.log(`RESULT=FAIL error=${e.message}`);
-}
-LONELY
-
-OUT3=$(run_test /tmp/pitest/lonely_reasoning.ts)
-echo "$OUT3" | tail -5
-if echo "$OUT3" | grep -q "RESULT=PASS"; then
-    echo "PASS F2P3"
-    add_reward 0.14
-else
-    echo "FAIL F2P3"
-fi
-
-# ═══════════════════════════════════════════════════════════════
-# F2P 4 [0.15] — Cross-provider handoff still strips fc_xxx
-# (Anthropic → OpenAI Codex). Existing behavior, must still work.
-# ═══════════════════════════════════════════════════════════════
-echo ""
-echo "--- F2P 4 [0.15]: cross-provider strips fc_xxx ---"
-
-cat > /tmp/pitest/cross_provider.ts << 'CROSSEOF'
-import { loadConvert } from "/tmp/pitest/harness.ts";
-const convert = await loadConvert();
-
-const model = {
-    id: "gpt-5-codex", name: "gpt-5-codex", provider: "openai",
-    api: "openai-responses" as const, input: ["text"], reasoning: true,
-    baseUrl: "https://api.openai.com/v1", headers: {},
-} as any;
-
-const context = {
-    messages: [
-        { role: "user" as const, content: "Hi", timestamp: Date.now() },
-        {
-            role: "assistant" as const,
-            content: [
-                { type: "toolCall" as const, id: "call_x|fc_xprov", name: "search", arguments: { q: "x" } },
-            ],
-            // Anthropic provider, different api
-            model: "claude-sonnet", provider: "anthropic", api: "anthropic" as const,
-            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-            stopReason: "toolUse" as const, timestamp: Date.now(),
-        },
-        { role: "toolResult" as const, toolCallId: "call_x|fc_xprov", toolName: "search",
-          content: [{ type: "text" as const, text: "ok" }], isError: false, timestamp: Date.now() },
-        { role: "user" as const, content: "go", timestamp: Date.now() },
-    ],
-};
-
-try {
-    const result = convert(model, context);
-    const fcs = result.filter((i: any) => i.type === "function_call");
-    let anyFcHasFcId = false;
-    for (const fc of fcs) {
-        const id = (fc as any).id;
-        if (typeof id === "string" && id.startsWith("fc_")) anyFcHasFcId = true;
-    }
-    const ok = !anyFcHasFcId;
-    console.log(`RESULT=${ok ? "PASS" : "FAIL"} anyFcHasFcId=${anyFcHasFcId} fcs=${fcs.length}`);
-} catch (e: any) {
-    console.log(`RESULT=FAIL error=${e.message}`);
-}
-CROSSEOF
-
-OUT4=$(run_test /tmp/pitest/cross_provider.ts)
-echo "$OUT4" | tail -5
-if echo "$OUT4" | grep -q "RESULT=PASS"; then
-    echo "PASS F2P4"
-    add_reward 0.11
-else
-    echo "FAIL F2P4"
-fi
 
 # ═══════════════════════════════════════════════════════════════
 # F2P 5 [0.10] — strictResponses(Pairing) flag NOT required: reading
@@ -552,110 +423,16 @@ else
     echo "FAIL p2p_upstream_vitest_foreign_toolcall"
 fi
 
-echo ""
-echo "--- UPSTREAM F2P: Reasoning-only turn skips reasoning ---"
-(
-    cd /workspace/pi-mono || exit 1
-    SHARED="packages/ai/src/providers/openai-responses-shared.ts"
-    RESP="packages/ai/src/providers/openai-responses.ts"
-    if [ -f "$SHARED" ]; then SRC="$SHARED"; else SRC="$RESP"; fi
-    TSRC="${SRC%.ts}-testable-gate.ts"
-    cp "$SRC" "$TSRC"
-    sed -i 's/^function convertResponsesMessages/export function convertResponsesMessages/' "$TSRC"
-    sed -i 's/^function convertMessages/export function convertMessages/' "$TSRC"
-    cat > /tmp/_f2p_gate_reasoning.ts << 'GATEOF'
-const SRC_SHARED = process.cwd() + "/packages/ai/src/providers/openai-responses-shared-testable-gate.ts";
-const SRC_RESP = process.cwd() + "/packages/ai/src/providers/openai-responses-testable-gate.ts";
-let convert: any;
-for (const p of [SRC_SHARED, SRC_RESP]) {
-  try { const mod = await import(p); convert = mod.convertResponsesMessages || mod.convertMessages; if (convert) break; } catch(e) {}
-}
-if (!convert) { console.log("FAIL: could not load convert"); process.exit(1); }
-const model = { id: "gpt-5-codex", name: "gpt-5-codex", provider: "openai", api: "openai-responses", input: ["text"], reasoning: true, baseUrl: "https://api.openai.com/v1", headers: {} } as any;
-const ctx = { systemPrompt: "test", messages: [
-  { role: "user", content: "Hi", timestamp: Date.now() },
-  { role: "assistant", content: [
-    { type: "thinking", thinking: "ponder", thinkingSignature: JSON.stringify({ type: "reasoning", id: "rs_lonely", summary: [{ type: "summary_text", text: "ponder" }] }) }
-  ], model: "gpt-5-codex", provider: "openai", api: "openai-responses", usage: { input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0} }, stopReason: "stop", timestamp: Date.now() },
-  { role: "user", content: "hello?", timestamp: Date.now() }
-] };
-const ap = new Set(["openai","openai-codex","opencode"]);
-let result: any[];
-try { result = convert.length >= 3 ? convert(model, ctx, ap) : convert(model, ctx); } catch(e:any) { console.log("FAIL: "+e.message); process.exit(1); }
-const reasoning = result.filter((i:any) => i.type === "reasoning");
-if (reasoning.length > 0) { console.log("FAIL: reasoning emitted"); process.exit(1); }
-console.log("PASS"); process.exit(0);
-GATEOF
-    timeout 30 bun /tmp/_f2p_gate_reasoning.ts 2>&1
-    RC=$?
-    rm -f "$TSRC" /tmp/_f2p_gate_reasoning.ts
-    exit $RC
-)
-if [ $? -eq 0 ]; then
-    echo '{"id": "f2p_upstream_reasoning_only_turn", "passed": true, "detail": "reasoning-only turn correctly skipped"}' >> "$GATES_JSON"
-    echo "PASS f2p_upstream_reasoning_only_turn"
-else
-    echo '{"id": "f2p_upstream_reasoning_only_turn", "passed": false, "detail": "reasoning emitted for reasoning-only turn"}' >> "$GATES_JSON"
-    echo "FAIL f2p_upstream_reasoning_only_turn"
-fi
-
-echo ""
-echo "--- UPSTREAM F2P: Orphaned tool result handling ---"
-(
-    cd /workspace/pi-mono || exit 1
-    SHARED="packages/ai/src/providers/openai-responses-shared.ts"
-    RESP="packages/ai/src/providers/openai-responses.ts"
-    if [ -f "$SHARED" ]; then SRC="$SHARED"; else SRC="$RESP"; fi
-    TSRC="${SRC%.ts}-testable-gate.ts"
-    cp "$SRC" "$TSRC"
-    sed -i 's/^function convertResponsesMessages/export function convertResponsesMessages/' "$TSRC"
-    sed -i 's/^function convertMessages/export function convertMessages/' "$TSRC"
-    cat > /tmp/_f2p_gate_orphan.ts << 'GATEOF'
-const SRC_SHARED = process.cwd() + "/packages/ai/src/providers/openai-responses-shared-testable-gate.ts";
-const SRC_RESP = process.cwd() + "/packages/ai/src/providers/openai-responses-testable-gate.ts";
-let convert: any;
-for (const p of [SRC_SHARED, SRC_RESP]) {
-  try { const mod = await import(p); convert = mod.convertResponsesMessages || mod.convertMessages; if (convert) break; } catch(e) {}
-}
-if (!convert) { console.log("FAIL: could not load convert"); process.exit(1); }
-const model = { id: "gpt-5-codex", name: "gpt-5-codex", provider: "openai", api: "openai-responses", input: ["text"], reasoning: true, baseUrl: "https://api.openai.com/v1", headers: {} } as any;
-const ctx = { systemPrompt: "test", messages: [
-  { role: "user", content: "Hi", timestamp: Date.now() },
-  { role: "assistant", content: [
-    { type: "thinking", thinking: "ponder", thinkingSignature: JSON.stringify({ type: "reasoning", id: "rs_t", summary: [{ type: "summary_text", text: "ponder" }] }) }
-  ], model: "gpt-5-codex", provider: "openai", api: "openai-responses", usage: { input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0} }, stopReason: "stop", timestamp: Date.now() },
-  { role: "toolResult", toolCallId: "call_orphan|fc_orphan", toolName: "search", content: [{ type: "text", text: "result-42" }], isError: false, timestamp: Date.now() },
-  { role: "user", content: "ok", timestamp: Date.now() }
-] };
-const ap = new Set(["openai","openai-codex","opencode"]);
-let result: any[];
-try { result = convert.length >= 3 ? convert(model, ctx, ap) : convert(model, ctx); } catch(e:any) { console.log("FAIL: "+e.message); process.exit(1); }
-const fcs = result.filter((i:any) => i.type === "function_call");
-const fcOuts = result.filter((i:any) => i.type === "function_call_output");
-const fcCallIds = new Set(fcs.map((f:any) => f.call_id));
-let hasOrphan = false;
-for (const fo of fcOuts) { if (!fcCallIds.has((fo as any).call_id)) hasOrphan = true; }
-if (hasOrphan) { console.log("FAIL: orphaned function_call_output"); process.exit(1); }
-console.log("PASS"); process.exit(0);
-GATEOF
-    timeout 30 bun /tmp/_f2p_gate_orphan.ts 2>&1
-    RC=$?
-    rm -f "$TSRC" /tmp/_f2p_gate_orphan.ts
-    exit $RC
-)
-if [ $? -eq 0 ]; then
-    echo '{"id": "f2p_upstream_orphan_toolresult", "passed": true, "detail": "no orphaned function_call_output"}' >> "$GATES_JSON"
-    echo "PASS f2p_upstream_orphan_toolresult"
-else
-    echo '{"id": "f2p_upstream_orphan_toolresult", "passed": false, "detail": "orphaned function_call_output found"}' >> "$GATES_JSON"
-    echo "FAIL f2p_upstream_orphan_toolresult"
-fi
+# UPSTREAM F2Ps f2p_upstream_reasoning_only_turn and
+# f2p_upstream_orphan_toolresult removed (MLE-84). They test hardening from
+# later upstream refactors (they look for openai-responses-shared.ts, first
+# added in 284ff810) that neither the user nor the session asked for.
 # ---- end upstream gates ----
 
 # ---- upstream reward tail ----
 cat > /tmp/_upstream_reward_tail.py << 'PYEOF'
 import json, os, sys
-WEIGHTS = {"f2p_upstream_reasoning_only_turn": 0.20, "f2p_upstream_orphan_toolresult": 0.20}
+WEIGHTS = {}  # MLE-84: both upstream F2Ps dropped; the inner reward is the score
 P2P_REGRESSION = ["p2p_upstream_tsc", "p2p_upstream_vitest_foreign_toolcall"]
 verdicts = {}
 try:

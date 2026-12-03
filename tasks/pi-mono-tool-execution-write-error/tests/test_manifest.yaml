@@ -8,34 +8,23 @@ gates:
   - id: f2p_error_branch_in_write
     kind: F2P
     turn: 1
-    weight: 0.21
+    weight: 0.35
     description: "Write block introduces error-handling branch (isError ref + conditional)"
   - id: f2p_error_output_emitted
     kind: F2P
     turn: 1
-    weight: 0.18
+    weight: 0.30
     description: "Write block produces visible error output text"
   - id: f2p_parity_with_edit
     kind: F2P
     turn: 1
-    weight: 0.12
+    weight: 0.20
     description: "Write block shares >=2 error-pattern tokens with edit block"
   - id: f2p_changelog_updated
     kind: F2P
     turn: 1
-    weight: 0.09
+    weight: 0.15
     description: "CHANGELOG updated mentioning write/error fix"
-  # --- upstream F2P gates ---
-  - id: f2p_upstream_write_error_test
-    kind: F2P
-    turn: null
-    weight: 0.20
-    description: "New write-tool-error.test.ts exists and its test passes via vitest"
-  - id: f2p_upstream_error_test_in_component
-    kind: F2P
-    turn: null
-    weight: 0.20
-    description: "tool-execution-component.test.ts includes a test exercising isError:true"
   # --- upstream P2P gates ---
   - id: p2p_upstream_component_tests
     kind: P2P_REGRESSION

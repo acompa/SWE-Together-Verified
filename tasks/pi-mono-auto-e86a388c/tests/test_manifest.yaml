@@ -7,27 +7,15 @@ gates:
 - id: f2p_harness_diff_model_fc
   kind: F2P
   turn: 1
-  weight: 0.21
+  weight: 0.6
   label: Different-model fc_xxx cleared by default
   description: Different-model fc_xxx cleared by default
 - id: f2p_harness_no_orphan_fcout
   kind: F2P
   turn: 1
-  weight: 0.14
+  weight: 0.4
   label: No orphan function_call_output
   description: No orphan function_call_output
-- id: f2p_harness_lonely_reasoning
-  kind: F2P
-  turn: 1
-  weight: 0.14
-  label: Reasoning without paired follower is dropped
-  description: Reasoning without paired follower is dropped
-- id: f2p_harness_cross_provider
-  kind: F2P
-  turn: 1
-  weight: 0.11
-  label: Cross-provider strips fc_xxx
-  description: Cross-provider strips fc_xxx
 - id: f2p_harness_no_strict_flag
   kind: F2P
   turn: 1
@@ -40,18 +28,6 @@ gates:
   weight: 0.0
   label: Existing vitest unit tests pass (pass on base, zeroed)
   description: Existing vitest unit tests pass (pass on base, zeroed)
-- id: f2p_upstream_reasoning_only_turn
-  kind: F2P
-  turn: null
-  weight: 0.2
-  label: Reasoning-only turn skips reasoning item
-  description: Reasoning-only turn skips reasoning item
-- id: f2p_upstream_orphan_toolresult
-  kind: F2P
-  turn: null
-  weight: 0.2
-  label: Orphaned tool result not sent as function_call_output
-  description: Orphaned tool result not sent as function_call_output
 - id: p2p_upstream_tsc
   kind: P2P_REGRESSION
   turn: null

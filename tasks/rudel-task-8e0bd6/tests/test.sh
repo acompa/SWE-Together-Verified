@@ -198,6 +198,14 @@ for fn_name in required_exports:
         body = m.group(1).strip()
         # Count non-empty, non-comment lines
         lines = [l.strip() for l in body.split('\n') if l.strip() and not l.strip().startswith('//')]
+        # MLE-84 (group C): the instruction specifies shareToX as "opens
+        # https://twitter.com/intent/tweet?text={encoded} in new window", which
+        # is complete in one or two lines. Require window.open instead of >=3 lines.
+        if fn_name == "shareToX":
+            if not lines or 'window.open' not in body:
+                print(f"STUB: {fn_name} does not call window.open")
+                sys.exit(1)
+            continue
         if len(lines) < 3:
             print(f"STUB: {fn_name} has only {len(lines)} meaningful lines (need ≥3)")
             sys.exit(1)

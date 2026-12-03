@@ -142,36 +142,19 @@ process.exit((has(cur) && !has(base)) ? 0 : 1);
 " 2>/dev/null
 F2P1=$?
 if [ $F2P1 -eq 0 ]; then
-  add_reward 0.16
-  echo "PASS (+0.16) [F2P1]: tool-execution.ts now owns timing labels"
+  add_reward 0.2353
+  echo "PASS (+0.2353) [F2P1]: tool-execution.ts now owns timing labels"
 else
   echo "FAIL [F2P1]: tool-execution.ts does not introduce Elapsed/Took"
 fi
 
 # ============================================================
-# F2P 2 (0.15): bash.ts header (renderCall) no longer mutates
-# state to control timing. The fix should remove the renderCall
-# side effect of writing state.startedAt (since timing is now
-# owned by the component, not the per-tool render state).
-# Equivalently: bash.ts should no longer carry "Elapsed"/"Took"
-# string literals — timing rendering moved out.
+# F2P 2 removed (MLE-84, group C). It required bash.ts to have
+# "Elapsed"/"Took" timing at the base commit and not after the fix. Base
+# bash.ts (241141dd) has no timing at all, so there is nothing to remove and
+# no solution could pass. The remaining inner gates are renormalised from
+# 0.68 to 1.0: F2P1/F2P5 0.16 -> 0.2353, F2P3/F2P4/F2P6 0.12 -> 0.1765.
 # ============================================================
-echo "=== F2P 2 (0.12): bash.ts no longer renders timing in result ==="
-node -e "
-const fs = require('fs');
-const cur = fs.readFileSync('$BASH_TOOL','utf8');
-const base = fs.readFileSync('$BASE_BASH','utf8');
-const hasTiming = (s) => /[\"\`']Elapsed[\"\`' ]/.test(s) && /[\"\`']Took[\"\`' ]/.test(s);
-// Base has timing; we want current to NOT have it.
-process.exit((hasTiming(base) && !hasTiming(cur)) ? 0 : 1);
-" 2>/dev/null
-F2P2=$?
-if [ $F2P2 -eq 0 ]; then
-  add_reward 0.12
-  echo "PASS (+0.12) [F2P2]: bash.ts timing rendering removed"
-else
-  echo "FAIL [F2P2]: bash.ts still renders Elapsed/Took (header still mutates)"
-fi
 
 # ============================================================
 # F2P 3 (0.12): interactive-mode.ts wires bash start timestamp
@@ -196,8 +179,8 @@ process.exit((wired(cur) && !wired(base)) ? 0 : 1);
 " 2>/dev/null
 F2P3=$?
 if [ $F2P3 -eq 0 ]; then
-  add_reward 0.12
-  echo "PASS (+0.12) [F2P3]: bash start timestamp wired in interactive-mode"
+  add_reward 0.1765
+  echo "PASS (+0.1765) [F2P3]: bash start timestamp wired in interactive-mode"
 else
   echo "FAIL [F2P3]: no bash-specific setExecutionStart*(Date.now()) call added"
 fi
@@ -221,8 +204,8 @@ process.exit((hasSet && hasClear && !baseHadSet) ? 0 : 1);
 " 2>/dev/null
 F2P4=$?
 if [ $F2P4 -eq 0 ]; then
-  add_reward 0.12
-  echo "PASS (+0.12) [F2P4]: live update interval added (with cleanup)"
+  add_reward 0.1765
+  echo "PASS (+0.1765) [F2P4]: live update interval added (with cleanup)"
 else
   echo "FAIL [F2P4]: no 1000ms setInterval + clearInterval pair in tool-execution.ts"
 fi
@@ -282,8 +265,8 @@ process.exit(ok ? 0 : 1);
 " 2>/dev/null
 F2P5=$?
 if [ $F2P5 -eq 0 ]; then
-  add_reward 0.16
-  echo "PASS (+0.16) [F2P5]: timing has .toFixed(1) format and is rendered after result"
+  add_reward 0.2353
+  echo "PASS (+0.2353) [F2P5]: timing has .toFixed(1) format and is rendered after result"
 else
   echo "FAIL [F2P5]: format/placement check failed"
 fi
@@ -318,8 +301,8 @@ process.exit((a || b) ? 0 : 1);
 " 2>/dev/null
 F2P6=$?
 if [ $F2P6 -eq 0 ]; then
-  add_reward 0.12
-  echo "PASS (+0.12) [F2P6]: timing string format matches spec"
+  add_reward 0.1765
+  echo "PASS (+0.1765) [F2P6]: timing string format matches spec"
 else
   echo "FAIL [F2P6]: spec-format template not found"
 fi
@@ -364,14 +347,16 @@ cat > packages/coding-agent/test/_f2p_upstream_bash_timing.test.ts << 'VITESTEOF
 import { beforeAll, test, expect } from "vitest";
 import stripAnsi from "strip-ansi";
 import type { TUI } from "@mariozechner/pi-tui";
-import { createBashToolDefinition } from "../src/core/tools/bash.js";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.js";
 import { initTheme } from "../src/modes/interactive/theme/theme.js";
 function createFakeTui(): TUI { return { requestRender: () => {} } as unknown as TUI; }
 beforeAll(() => { initTheme("dark"); });
 test("bash tool component renders Elapsed timing at bottom while partial", () => {
-  const bashDef = createBashToolDefinition(process.cwd());
-  const component: any = new ToolExecutionComponent("bash", "bash-timing-1", { command: "echo hello" }, {}, bashDef, createFakeTui(), process.cwd());
+  // MLE-84: ported to the base (241141dd) API. createBashToolDefinition and the
+  // 7-argument (toolCallId) constructor only exist in later upstream; at base
+  // the constructor is (toolName, args, options, toolDefinition, ui, cwd) and
+  // the built-in bash renderer is used when no definition is passed.
+  const component: any = new ToolExecutionComponent("bash", { command: "echo hello" }, {}, undefined, createFakeTui(), process.cwd());
   // Accept either start-wiring API.
   let startedOk = false;
   if (typeof component.markExecutionStarted === "function") {
@@ -387,6 +372,8 @@ test("bash tool component renders Elapsed timing at bottom while partial", () =>
   component.updateResult({ content: [{ type: "text", text: "some output" }], isError: false }, true);
   const rendered = stripAnsi(component.render(120).join("\n"));
   expect(rendered).toMatch(/Elapsed \d+\.\ds/);
+  // Finish the run so any live-update interval is cleared.
+  component.updateResult({ content: [{ type: "text", text: "some output" }], isError: false }, false);
 });
 VITESTEOF
 node_modules/.bin/vitest run packages/coding-agent/test/_f2p_upstream_bash_timing.test.ts >/tmp/f2p_gate_$$.log 2>&1

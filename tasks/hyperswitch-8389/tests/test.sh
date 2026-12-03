@@ -114,7 +114,10 @@ if [ -f "$DIESEL_PI" ]; then
             fi
         done
         FIELD_COUNT=$(echo "$UNCOMMENTED" | grep -cE '(unwrap_or|\.or)\(source\.')
-        if [ "$HAS_TODO" -eq 0 ] && [ "$HAS_PI_CTOR" -ge 1 ] && [ "$HAS_SOURCE" -ge 1 ] && [ "$FIELD_COUNT" -ge 8 ] && [ "$FIELD_HITS" -ge 2 ]; then
+        # MLE-84 (group C): HAS_SOURCE (a `..source` struct-update spread) is no
+        # longer required. Neither the issue nor upstream PR #8198 uses one; the
+        # PR lists every field explicitly. Still reported in the detail string.
+        if [ "$HAS_TODO" -eq 0 ] && [ "$HAS_PI_CTOR" -ge 1 ] && [ "$FIELD_COUNT" -ge 8 ] && [ "$FIELD_HITS" -ge 2 ]; then
             F1_OK=1
         else
             F1_DETAIL="todo=$HAS_TODO ctor=$HAS_PI_CTOR src=$HAS_SOURCE fc=$FIELD_COUNT fh=$FIELD_HITS"

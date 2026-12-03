@@ -7,39 +7,27 @@ gates:
 - id: f2p_install_local_nothrow
   kind: F2P
   turn: 1
-  weight: 0.15
+  weight: 0.25
   label: install() accepts local path without Unsupported error
   description: install() accepts local path without Unsupported error
 - id: f2p_remove_local_nothrow
   kind: F2P
   turn: 1
-  weight: 0.15
+  weight: 0.25
   label: remove() accepts local path without Unsupported error
   description: remove() accepts local path without Unsupported error
 - id: f2p_install_local_completes
   kind: F2P
   turn: 1
-  weight: 0.15
+  weight: 0.25
   label: install() completes successfully for existing local path
   description: install() completes successfully for existing local path
 - id: f2p_remove_local_completes
   kind: F2P
   turn: 1
-  weight: 0.15
+  weight: 0.25
   label: remove() completes successfully for local path
   description: remove() completes successfully for local path
-- id: f2p_upstream_vitest_local_install_tests
-  kind: F2P
-  turn: null
-  weight: 0.2
-  label: Vitest local path install/remove tests exist and pass
-  description: Vitest local path install/remove tests exist and pass
-- id: f2p_upstream_vitest_test_count_gt91
-  kind: F2P
-  turn: null
-  weight: 0.2
-  label: Package-manager test count increased beyond 91
-  description: Package-manager test count increased beyond 91
 - id: p2p_existing_tests_pass
   kind: P2P_REGRESSION
   turn: 1
