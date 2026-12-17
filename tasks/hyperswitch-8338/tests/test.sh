@@ -232,15 +232,15 @@ fi
 award 0.084 $G7 "≥3 auth_events route registrations (merchant+org+profile)"
 
 # ============================================================================
-# Final reward = sum of earned F2P weights, rounded to 0.01.
+# Inner reward = earned F2P weight / total weight (1.0 when all gates pass).
 # Total possible from existing gates: 0.108 + 0.108 + 0.060 + 0.072 + 0.084 + 0.084 + 0.084 = 0.60
-# Upstream gates contribute up to 0.40 via python tail block, total = 1.00
+# The python tail scales the inner reward by 0.60 and adds up to 0.40 from upstream gates, total = 1.00
 # ============================================================================
 echo ""
 echo "Total weight allocated: $TOTAL_W"
 echo "Earned weight: $EARNED_W"
 
-REWARD=$(awk "BEGIN {printf \"%.2f\", $EARNED_W}")
+REWARD=$(awk "BEGIN {printf \"%.4f\", $EARNED_W / $TOTAL_W}")
 
 # Safety: if a no-op patch somehow scored anything, this should still report it
 # correctly. We rely on the fact that none of the F2P checks above pass on the
