@@ -150,7 +150,7 @@ award 0.060 $G3 "filters.rs get_auth_events_filter_for_dimension uses AuthInfo"
 G4=1
 if [ -f "$ANALYTICS_LIB" ]; then
     LIB_FN=$(awk '
-        /pub async fn get_auth_event_metrics/,/^[[:space:]]*\{[[:space:]]*$/ {print}
+        /pub async fn get_auth_event_metrics/,/\{[[:space:]]*$/ {print}
     ' "$ANALYTICS_LIB" 2>/dev/null)
     if [ -n "$LIB_FN" ]; then
         if echo "$LIB_FN" | grep -q 'AuthInfo' && \
