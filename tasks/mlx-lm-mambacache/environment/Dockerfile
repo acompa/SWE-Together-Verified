@@ -83,6 +83,8 @@ RUN cd /workspace/mlx-lm && \
     AFTER_TS=$(date -d "$BASE_TS + 1 second" '+%Y-%m-%d %H:%M:%S') && \
     [ "$(git log --oneline --all --since="$AFTER_TS" | wc -l)" -eq 0 ] || { echo "LEAK: future commits reachable" >&2; exit 1; }
 # === END corpus-wide git-seal ===
+# git-seal rewrites .git as root; hand the repo back to agent.
+RUN chown -R agent:agent /workspace
 
 # === BEGIN DNS sinkhole (PR #221) ===
 COPY seal-dns.sh /usr/local/bin/seal-dns.sh
