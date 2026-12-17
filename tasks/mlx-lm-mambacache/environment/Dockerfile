@@ -65,7 +65,7 @@ RUN useradd -m -s /bin/bash agent && \
     chmod +x /home/agent/.local/share/claude/versions/$CLAUDE_VER && \
     ln -sf /home/agent/.local/share/claude/versions/$CLAUDE_VER /home/agent/.local/bin/claude && \
     chown -R agent:agent /home/agent && \
-    chmod -R 777 /workspace /logs && \
+    chown -R agent:agent /workspace && chmod -R 777 /logs && \
     su - agent -c "git config --global user.email agent@test.com && git config --global user.name Agent && git config --global --add safe.directory /workspace/mlx-lm"
 
 # === BEGIN corpus-wide git-seal (PR #212) ===
@@ -83,6 +83,8 @@ RUN cd /workspace/mlx-lm && \
     AFTER_TS=$(date -d "$BASE_TS + 1 second" '+%Y-%m-%d %H:%M:%S') && \
     [ "$(git log --oneline --all --since="$AFTER_TS" | wc -l)" -eq 0 ] || { echo "LEAK: future commits reachable" >&2; exit 1; }
 # === END corpus-wide git-seal ===
+# git-seal rewrites .git as root; hand the repo back to agent.
+RUN chown -R agent:agent /workspace
 
 # === BEGIN DNS sinkhole (PR #221) ===
 COPY seal-dns.sh /usr/local/bin/seal-dns.sh
