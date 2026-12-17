@@ -65,7 +65,7 @@ RUN useradd -m -s /bin/bash agent && \
     chmod +x /home/agent/.local/share/claude/versions/$CLAUDE_VER && \
     ln -sf /home/agent/.local/share/claude/versions/$CLAUDE_VER /home/agent/.local/bin/claude && \
     chown -R agent:agent /home/agent && \
-    chmod -R 777 /workspace /logs && \
+    chown -R agent:agent /workspace && chmod -R 777 /logs && \
     su - agent -c "git config --global user.email agent@test.com && git config --global user.name Agent && git config --global --add safe.directory /workspace/mlx-lm"
 
 # === BEGIN corpus-wide git-seal (PR #212) ===
